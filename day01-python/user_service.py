@@ -20,8 +20,8 @@ class UserService:
             raise ValueError("用户名不能为空")
         if not email or not email.strip():
             raise ValueError("邮箱不能为空")
-        if not isinstance(age, int) or isinstance(age, bool):
-            raise ValueError("年龄必须是整数")
+        if not isinstance(age, int) or isinstance(age, bool) or age <= 0:
+            raise ValueError("年龄必须是正整数")
 
         # 生成用户 ID
         user_id = self.next_id
@@ -78,7 +78,7 @@ class UserService:
     """获取所有用户"""
     def get_all_users(self):
         return list(self.users.values())
-        
+
     """判断用户是否存在"""
     def user_exists(self, user_id: int) -> bool:
         return user_id in self.users
