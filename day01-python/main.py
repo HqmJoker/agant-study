@@ -1,6 +1,4 @@
-from test_user_service import TestUserService
 def main():
-    TestUserService()
-
+    pass
 if __name__ == "__main__":
     main()

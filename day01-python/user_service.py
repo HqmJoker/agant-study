@@ -40,10 +40,13 @@ class UserService:
             raise ValueError("用户不存在")
             
         # 校验更新字段
-        self._validate_user_data(kwargs)
+        allowed_fields = {"name", "age", "email"}
+
         for key in kwargs:
-            if key not in ["name", "age", "email"]:
+            if key not in allowed_fields:
                 raise ValueError(f"不允许修改字段 {key}")
+
+        self._validate_user_data(kwargs)
         
         user = self.get_user(user_id)
         user.update(kwargs)

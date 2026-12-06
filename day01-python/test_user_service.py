@@ -67,32 +67,3 @@ class TestUserService(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-    def __init__(self):
-        self.users = UserService()
-
-    def test_create_user(self, name: str, age: int, email: str):
-        try:
-            return self.users.create_user(name, age, email)
-        except ValueError as e:
-            print(f"创建用户失败：{e}")
-            return None
-    
-    def test_get_user(self, user_id):
-        user = self.users.get_user(user_id)
-        return user
-    
-    def test_update_user(self, user_id, **kwargs):
-        user = self.users.update_user(user_id, **kwargs)
-        if not user:
-            return None
-        return user
-    
-    def test_delete_user(self, user_id):
-        if not self.users.user_exists(user_id):
-            return None
-        self.users.delete_user(user_id)
-        return user_id
-
-    def test_get_all_users(self):
-        return self.users.get_all_users()
