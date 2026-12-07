@@ -29,8 +29,8 @@
 
 
 1. HTTP 请求中，Headers 和 Body 分别承担什么作用？
-Headers保存请求/响应头相关的信息，如content-type，method等内容
-Body保留请求/响应体相关的信息，如请求的params，data，响应的data，msg，status等信息
+Headers保存请求/响应头相关的信息，如content-type等内容
+Body保留请求/响应体相关的信息，如请求的data，响应的data，msg等信息
 
 2. GET 请求中的 params 和 POST 请求中的 json 参数有什么区别？
 Get请求中的params会直接拼接到请求的url中，而POST请求中json参数会放在请求体body中
