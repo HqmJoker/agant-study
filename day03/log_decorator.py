@@ -20,18 +20,20 @@ def log_execution(func):
         # 记录开始时间
         start_time = time.perf_counter()
         # 打印函数名称
-        print(f"开始执行函数：{func.__name__}")
+        print(f"函数 {func.__name__} 开始执行")
 
         try:
-            return func(*args, **kwargs)
+            result = func(*args, **kwargs)
+            print(f"函数 {func.__name__} 执行成功")
+            return result
 
         except Exception as e:
-            print(f"函数执行异常：{e}")
+            print(f"函数 {func.__name__} 执行异常：{e}")
             raise e
 
         finally:
             end_time = time.perf_counter()
-            print(f"函数执行耗时：{end_time - start_time:.4f} 秒")
+            print(f"函数 {func.__name__} 执行耗时：{end_time - start_time:.4f} 秒")
 
     return wrapper
 

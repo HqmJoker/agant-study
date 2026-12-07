@@ -56,12 +56,12 @@ class TestLogExecution(unittest.TestCase):
     def test_log_func_name(self):
         """输出中包含函数名。"""
         _, output = capture(get_user, 1)
-        self.assertIn("开始执行函数：get_user", output)
+        self.assertIn("函数 get_user 开始执行", output)
 
     def test_log_execution_time(self):
         """输出中包含耗时统计。"""
         _, output = capture(get_user, 1)
-        self.assertRegex(output, r"函数执行耗时：\d+\.\d{4} 秒")
+        self.assertRegex(output, rf"函数 {get_user.__name__} 执行耗时：\d+\.\d{{4}} 秒")
 
     def test_execution_time_reasonable(self):
         """耗时统计应接近实际运行时间。"""
@@ -71,7 +71,7 @@ class TestLogExecution(unittest.TestCase):
             time.sleep(0.1)
 
         _, output = capture(slow)
-        elapsed = float(re.search(r"函数执行耗时：([\d.]+) 秒", output).group(1))
+        elapsed = float(re.search(rf"函数 {slow.__name__} 执行耗时：([\d.]+) 秒", output).group(1))
         self.assertGreaterEqual(elapsed, 0.1)
 
     def test_raise_exception(self):
@@ -97,7 +97,7 @@ class TestLogExecution(unittest.TestCase):
                 boom()
         except ValueError:
             pass
-        self.assertIn("函数执行异常：出错了", buf.getvalue())
+        self.assertIn(f"函数 {boom.__name__} 执行异常：出错了", buf.getvalue())
 
     def test_log_execution_time_even_with_exception(self):
         """finally 中的耗时统计在异常时也会执行。"""
@@ -112,7 +112,7 @@ class TestLogExecution(unittest.TestCase):
                 boom()
         except RuntimeError:
             pass
-        self.assertIn("函数执行耗时", buf.getvalue())
+        self.assertIn(f"函数 {boom.__name__} 执行耗时", buf.getvalue())
 
 
 if __name__ == "__main__":
