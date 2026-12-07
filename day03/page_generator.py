@@ -40,18 +40,15 @@ def paginate(data, page_size):
     
     # 校验 data
     if not data:
-        return {
-            "page": 0,
-            "data": [],
-            "count": 0
-        }
+        return 
 
     # 遍历数据
     for i in range(0, len(data), page_size):
+        page_data = data[i:i + page_size]
         yield {
             "page": i // page_size + 1,
-            "data": data[i:i + page_size],
-            "count": len(data[i:i + page_size])
+            "data": page_data,
+            "count": len(page_data)
         }
 
 user = [
