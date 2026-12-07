@@ -29,7 +29,7 @@ def log_execution(func):
 
         except Exception as e:
             print(f"函数 {func.__name__} 执行异常：{e}")
-            raise e
+            raise
 
         finally:
             end_time = time.perf_counter()
@@ -48,6 +48,6 @@ def get_user(user_id):
     }
 
 
-result = get_user(1001)
-
-print(result)
+if __name__ == "__main__":
+    result = get_user(1001)
+    print(result)
