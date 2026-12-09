@@ -15,3 +15,15 @@ class UserQueryError(Exception):
 
 class UserUpdateError(Exception):
     pass
+
+class LLMServiceError(Exception):
+    pass
+
+class LLMTimeoutError(LLMServiceError):
+    pass
+
+class LLMConnectionError(LLMServiceError):
+    pass
+
+class LLMProviderError(LLMServiceError):
+    pass

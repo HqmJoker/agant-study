@@ -4,3 +4,5 @@ sqlalchemy
 pydantic
 email-validator
 tiktoken
+python-dotenv
+openai

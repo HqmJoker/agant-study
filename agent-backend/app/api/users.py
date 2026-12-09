@@ -61,4 +61,3 @@ async def delete_user(user_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code = 404, detail = str(e))
     except SQLAlchemyError as e:
         raise HTTPException(status_code = 500, detail = str(e))
-

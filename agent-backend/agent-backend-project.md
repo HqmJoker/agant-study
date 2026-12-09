@@ -1,6 +1,10 @@
 # Agent Backend 项目结构与代码说明
 
-Day 06 实战：将 Day 05 用户管理 API 改造为数据库版本（FastAPI + SQLAlchemy + SQLite）。
+AI Agent 后端服务（FastAPI + SQLAlchemy + SQLite），包含用户管理、LLM 接入、Token 估算等能力。
+
+- Day 06：将用户管理 API 改造为数据库版本
+- Day 07：实现 Token 估算与上下文预算工具
+- Day 08：LLM API 接入与模型参数封装
 
 ## 一、项目结构
 
@@ -10,23 +14,31 @@ agent-backend/
 │   ├── main.py                 # 应用入口，创建 FastAPI 实例并注册路由
 │   ├── database.py             # 数据库引擎、Session、Base 与 get_db 依赖
 │   ├── exceptions.py           # 自定义业务异常
+│   ├── api/
+│   │   ├── chat.py             # 聊天（LLM 调用）路由
+│   │   └── users.py            # 用户相关 HTTP 路由
 │   ├── models/
 │   │   ├── __init__.py
 │   │   └── user.py             # UserTable 数据表模型
-│   ├── routers/
-│   │   └── users.py            # 用户相关 HTTP 路由
 │   ├── schemas/
-│   │   └── user.py             # Pydantic 请求/响应模型
-│   └── services/
-│       └── user_service.py     # 用户业务逻辑
+│   │   ├── chat.py             # 聊天请求/响应模型
+│   │   └── user.py             # 用户请求/响应模型
+│   ├── services/
+│   │   ├── llm_service.py      # 大模型调用封装
+│   │   └── user_service.py     # 用户业务逻辑
+│   └── utils/
+│       ├── context_budget.py   # 上下文 Token 预算计算
+│       └── token_counter.py    # Token 计数与成本估算
 ├── data/
 │   └── app.db                  # SQLite 数据库文件
 ├── requirements.txt            # 依赖清单
 ├── .gitignore
-└── readme.md
+├── readme-06.md                # Day 06 说明
+├── readme-07.md                # Day 07 说明
+└── readme-08.md                # Day 08 说明
 ```
 
-### 接口一览
+### 用户接口一览
 
 | 接口 | 方法 | 要求 |
 | --- | --- | --- |
@@ -36,7 +48,13 @@ agent-backend/
 | /users/{id} | PATCH | 修改用户 |
 | /users/{id} | DELETE | 删除用户 |
 
-### 业务约束
+### 聊天接口
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| /chat | POST | 调用大模型返回回复内容与 Token 用量 |
+
+### 用户业务约束
 
 1. 用户名不能重复。
 2. 邮箱不能重复。
@@ -62,7 +80,7 @@ agent-backend/
 
 ```python
 from fastapi import FastAPI
-from app.routers import users
+from app.api import users, chat
 
 from app.database import Base, engine
 from app.models import user # 如果没有user表，会自动创建user表
@@ -79,6 +97,7 @@ app = FastAPI(
     version="1.0.0"
 )
 app.include_router(users.router)
+app.include_router(chat.router)
 
 @app.get("/")
 def read_root():
@@ -133,13 +152,115 @@ class UserUpdateError(Exception):
     pass
 ```
 
-### 4. app/models/__init__.py
+### 4. app/api/chat.py
+
+```python
+from fastapi import APIRouter
+from openai import APIConnectionError, APIStatusError, APITimeoutError
+
+from app.schemas.chat import ChatRequest, ChatResponse
+from app.services.llm_service import LLMService
+
+router = APIRouter(prefix = "/chat", tags = ["chat"])
+
+llm_service = LLMService()
+
+@router.post("", response_model = ChatResponse, status_code = 200)
+def chat(request: ChatRequest) -> ChatResponse:
+    try:
+        resp = llm_service.chat(
+            prompt = request.prompt,
+            temperature = request.temperature,
+            top_p = request.top_p,
+            max_tokens = request.max_tokens,
+        )
+        return ChatResponse.model_validate(resp)
+
+    except APITimeoutError as e:
+        raise RuntimeError("模型请求超时") from e
+    except APIConnectionError as e:
+        raise RuntimeError("模型服务连接失败") from e
+    except APIStatusError as e:
+        raise RuntimeError(f"模型服务返回错误，状态码：{e.status_code}") from e
+    except Exception as e:
+        raise HTTPException(status_code = 500, detail = str(e))
+```
+
+### 5. app/api/users.py
+
+```python
+from fastapi import APIRouter, HTTPException, Query, Depends
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.schemas.user import UserCreate, UserUpdate, UserPage, UserResponse
+from app.exceptions import UserNotFoundError, UserCreateError, UserUpdateError, DuplicateUsernameError, DuplicateEmailError
+from app.services import user_service 
+
+from app.database import get_db
+
+router = APIRouter(prefix="/users", tags=["users"])   
+
+@router.post("", response_model = UserResponse, status_code=201)
+async def create_user(user: UserCreate, db: Session = Depends(get_db)):
+    try:
+        return user_service.create_user(user, db)
+    except UserCreateError as e:
+        raise HTTPException(status_code = 400, detail = str(e))
+    except DuplicateUsernameError as e:
+        raise HTTPException(status_code = 409, detail = str(e))
+    except DuplicateEmailError as e:
+        raise HTTPException(status_code = 409, detail = str(e))
+    except ValueError as e:
+        raise HTTPException(status_code = 400, detail = str(e))
+
+@router.get("", response_model = UserPage) 
+async def get_user_list(
+    page: int = Query(default = 1, ge = 1),
+    page_size: int = Query(default = 10, ge = 1, le = 100),
+    db: Session = Depends(get_db)
+):
+    return user_service.list_users(page, page_size, db)
+
+@router.get("/{user_id}", response_model = UserResponse)
+async def get_user_detail(user_id: int, db: Session = Depends(get_db)):
+    try:
+        return user_service.get_user(user_id, db)
+    except UserNotFoundError as e:
+        raise HTTPException(status_code = 404, detail = str(e))
+
+@router.patch("/{user_id}", response_model = UserResponse)
+async def update_user(user_id: int, user: UserUpdate, db: Session = Depends(get_db)):
+    try:
+        return user_service.update_user(user_id, user, db)
+    except UserNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except DuplicateUsernameError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except DuplicateEmailError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except UserUpdateError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@router.delete("/{user_id}", status_code=204)
+async def delete_user(user_id: int, db: Session = Depends(get_db)):
+    try:
+        user_service.delete_user(user_id, db)
+    except UserNotFoundError as e:
+        raise HTTPException(status_code = 404, detail = str(e))
+    except SQLAlchemyError as e:
+        raise HTTPException(status_code = 500, detail = str(e))
+```
+
+### 6. app/models/__init__.py
 
 ```python
 # （空文件）
 ```
 
-### 5. app/models/user.py
+### 7. app/models/user.py
 
 ```python
 from app.database import Base
@@ -153,14 +274,190 @@ from sqlalchemy import Integer, String
 class UserTable(Base):
     __tablename__ = "users"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key = True, index = True)
-    username: Mapped[str] = mapped_column(String(30), unique = True, index = True, nullable = False)
+    id: Mapped[int] = mapped_column(Integer, primary_key = True)
+    username: Mapped[str] = mapped_column(String(20), unique = True, index = True, nullable = False)
     age: Mapped[int] = mapped_column(Integer, nullable = False)
     email: Mapped[str] = mapped_column(String(255), unique = True, index = True, nullable = False)
     password: Mapped[str] = mapped_column(String(255), nullable = False)
 ```
 
-### 8. app/services/user_service.py
+### 8. app/schemas/chat.py
+
+```python
+from pydantic import BaseModel, Field, ConfigDict
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    prompt: str = Field(..., nullable = False)
+    temperature: float = Field(default = 0.7, ge = 0, le = 2)
+    top_p: float = Field(default = 0.9, ge = 0, le = 1)
+    max_tokens: int = Field(default = 1024, ge = 0)
+
+class Usage(BaseModel):
+    prompt_tokens: int = Field(..., ge=0)
+    completion_tokens: int = Field(..., ge=0)
+    total_tokens: int = Field(..., ge=0)
+
+class ChatResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    content: str = Field(..., description="模型回复内容")
+    usage: Usage = Field(..., description="token 用量")
+```
+
+### 9. app/schemas/user.py
+
+```python
+from pydantic import BaseModel, Field, EmailStr, ConfigDict
+"""
+- id：自动生成。
+- username：3–20 个字符，必填。
+- age：1–120。
+- email：合法邮箱。
+- password：至少 6 位。
+要求请求模型和响应模型分开，响应中不能包含 password。
+"""
+class UserCreate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    username: str = Field(min_length=3, max_length=20)
+    age: int = Field(ge=1, le=120)
+    email: EmailStr
+    password: str = Field(min_length=6)
+
+class UserUpdate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    username: str | None = Field(default=None, min_length=3, max_length=20)
+    age: int | None = Field(default=None, ge=1, le=120)
+    email: EmailStr | None = None
+    password: str | None = Field(default=None, min_length=6)
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    age: int
+    email: EmailStr
+
+class UserPage(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    total: int
+    page: int
+    page_size: int
+    items: list[UserResponse]
+```
+
+### 10. app/services/llm_service.py
+
+```python
+
+import os
+
+from dotenv import load_dotenv
+from openai import (
+    OpenAI,
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+)
+
+load_dotenv()
+
+class LLMService:
+    def __init__(self) -> None:
+        api_key = os.environ.get("API_KEY")
+        base_url = os.environ.get("BASE_URL")
+        model = os.environ.get("MODEL")
+
+        if not api_key:
+            raise ValueError("缺少模型 API_KEY")
+
+        if not base_url:
+            raise ValueError("缺少模型请求地址")
+
+        if not model:
+            raise ValueError("缺少模型 MODEL")
+
+        self.client = OpenAI(
+            api_key = api_key,
+            base_url = base_url,
+            timeout = 30.0,
+        )
+
+        self.model = model
+
+    def chat(
+        self,
+        prompt: str,
+        temperature: float = 0.7,
+        top_p: float = 0.9,
+        max_tokens: int = 1024,
+    ) -> dict:
+
+        # 参数校验
+        if not prompt.strip():
+            raise ValueError("Prompt 不能为空")
+
+        if not 0 <= temperature <= 2:
+            raise ValueError("temperature 参数不合法")
+
+        if not 0 < top_p <= 1:
+            raise ValueError("top_p 参数不合法")
+
+        if max_tokens <= 0:
+            raise ValueError("max_tokens 必须大于 0")
+
+        try:
+            resp = self.client.chat.completions.create(
+                model = self.model,
+                messages = [
+                    {"role": "user", "content": prompt}
+                ],
+                temperature = temperature,
+                top_p = top_p,
+                max_tokens = max_tokens,
+            )
+
+        except APITimeoutError as e:
+            raise RuntimeError("模型请求超时") from e
+
+        except APIConnectionError as e:
+            raise RuntimeError("模型服务连接失败") from e
+
+        except APIStatusError as e:
+            raise RuntimeError(f"模型服务返回错误，状态码：{e.status_code}") from e
+
+        # 提取模型回复
+        content = resp.choices[0].message.content or ""
+
+        # 提取 Token 使用量
+        usage = resp.usage
+
+        return {
+            "content": content,
+            "usage": {
+                "prompt_tokens": usage.prompt_tokens if usage else 0,
+                "completion_tokens": usage.completion_tokens if usage else 0,
+                "total_tokens": usage.total_tokens if usage else 0,
+            }
+        }
+
+if __name__ == "__main__":
+    llm_service = LLMService()
+
+    result = llm_service.chat(
+        prompt="请用最简单的语言解释什么是 Agent",
+        temperature=0.7,
+        top_p=0.9,
+        max_tokens=1024,
+    )
+
+    print("模型回复：", result["content"])
+    print("Token 使用量：", result["usage"])
+```
+
+### 11. app/services/user_service.py
 
 ```python
 from sqlalchemy.orm import Session
@@ -292,8 +589,124 @@ def check_duplicate_email(email: str, db: Session, exclude_user_id: int | None =
     existing_email = db.execute(query).scalars().first()  
     if existing_email:
         raise DuplicateEmailError("邮箱已重复")
-
 ```
+
+### 12. app/utils/context_budget.py
+
+```python
+
+def calculate_context_budget(
+    context_limit: int,
+    system_tokens: int,
+    history_tokens: int,
+    user_tokens: int,
+    reserved_output_tokens: int,
+):
+    """计算上下文剩余 Token 预算"""
+
+    values = {
+        "context_limit": context_limit,
+        "system_tokens": system_tokens,
+        "history_tokens": history_tokens,
+        "user_tokens": user_tokens,
+        "reserved_output_tokens": reserved_output_tokens,
+    }
+
+    for name, value in values.items():
+        if value < 0:
+            raise ValueError(f"{name} 不能为负数")
+
+    used_tokens = (
+        system_tokens
+        + history_tokens
+        + user_tokens
+        + reserved_output_tokens
+    )
+
+    remaining_tokens = context_limit - used_tokens
+
+    return {
+        "context_limit": context_limit,
+        "used_tokens": used_tokens,
+        "remaining_tokens": max(remaining_tokens, 0),
+        "exceeded_tokens": max(-remaining_tokens, 0)
+    }
+
+
+if __name__ == "__main__":
+    result = calculate_context_budget(
+        context_limit=128000,
+        system_tokens=2000,
+        history_tokens=30000,
+        user_tokens=5000,
+        reserved_output_tokens=4000,
+    )
+
+    print(result)
+```
+
+### 13. app/utils/token_counter.py
+
+```python
+import tiktoken
+
+class TokenCounter:
+    """Token 数量计算工具"""
+
+    def __init__(self, encoding_name="cl100k_base"):
+        try:
+            self.encoding = tiktoken.get_encoding(encoding_name)
+        except ValueError as e:
+            raise ValueError(f"不支持的 Tokenizer 编码：{encoding_name}") from e
+        self.encoding = tiktoken.get_encoding(encoding_name)
+
+    def count_tokens(self, text: str) -> int:
+        """计算文本 Token 数量"""
+        if not text:
+            return 0
+
+        tokens = self.encoding.encode(text)
+        return len(tokens)
+
+    def estimate_cost(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        input_price: float,
+        output_price: float,
+    ) -> float:
+        """估算 API 调用成本，价格单位为美元 / 100万 Tokens"""
+        if min(input_tokens, output_tokens) < 0:
+            raise ValueError("Token 数量不能为负数")
+
+        if min(input_price, output_price) < 0:
+            raise ValueError("Token 单价不能为负数")
+        input_cost = input_tokens / 1_000_000 * input_price
+        output_cost = output_tokens / 1_000_000 * output_price
+
+        return round(input_cost + output_cost, 8)
+
+
+if __name__ == "__main__":
+    counter = TokenCounter()
+
+    text = "你好，我正在学习 Agent 开发。"
+
+    tokens = counter.count_tokens(text)
+
+    print("原始文本：", text)
+    print("Token 数量：", tokens)
+
+    cost = counter.estimate_cost(
+        input_tokens=tokens,
+        output_tokens=100,
+        input_price=1,
+        output_price=4,
+    )
+
+    print("预估调用成本：", cost, "USD")
+```
+
 ---
 
 ## 三、其他文件
@@ -306,14 +719,15 @@ uvicorn[standard]
 sqlalchemy
 pydantic
 email-validator
+tiktoken
+python-dotenv
+openai
 ```
 
 ### .gitignore
 
 ```
 __pycache__/
-*.py[cod]
-.venv__pycache__/
 *.py[cod]
 .venv/
 data/*.db
