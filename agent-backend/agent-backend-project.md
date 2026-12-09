@@ -131,9 +131,6 @@ class UserQueryError(Exception):
 
 class UserUpdateError(Exception):
     pass
-
-class SQLAlchemyError(Exception):
-    pass
 ```
 
 ### 4. app/models/__init__.py
@@ -163,123 +160,15 @@ class UserTable(Base):
     password: Mapped[str] = mapped_column(String(255), nullable = False)
 ```
 
-### 6. app/routers/users.py
-
-```python
-from fastapi import APIRouter, HTTPException, Query, Depends
-from sqlalchemy.orm import Session
-
-from app.schemas.user import UserCreate, UserUpdate, UserPage, UserResponse
-from app.exceptions import UserNotFoundError, UserCreateError, UserUpdateError, DuplicateUsernameError, DuplicateEmailError, SQLAlchemyError
-from app.services import user_service 
-
-from app.database import get_db
-
-router = APIRouter(prefix="/users", tags=["users"])   
-
-@router.post("", response_model = UserResponse, status_code=201)
-async def create_user(user: UserCreate, db: Session = Depends(get_db)):
-    try:
-        return user_service.create_user(user, db)
-    except UserCreateError as e:
-        raise HTTPException(status_code = 400, detail = str(e))
-    except DuplicateUsernameError as e:
-        raise HTTPException(status_code = 409, detail = str(e))
-    except DuplicateEmailError as e:
-        raise HTTPException(status_code = 409, detail = str(e))
-    except ValueError as e:
-        raise HTTPException(status_code = 400, detail = str(e))
-
-@router.get("", response_model = UserPage) 
-async def get_user_list(
-    page: int = Query(default = 1, ge = 1),
-    page_size: int = Query(default = 10, ge = 1, le = 100),
-    db: Session = Depends(get_db)
-):
-    return user_service.list_users(page, page_size, db)
-
-@router.get("/{user_id}", response_model = UserResponse)
-async def get_user_detail(user_id: int, db: Session = Depends(get_db)):
-    try:
-        return user_service.get_user(user_id, db)
-    except ValueError as e:
-        raise HTTPException(status_code = 404, detail = str(e))
-
-@router.patch("/{user_id}", response_model = UserResponse)
-async def update_user(user_id: int, user: UserUpdate, db: Session = Depends(get_db)):
-    try:
-        return user_service.update_user(user_id, user, db)
-    except UserNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except DuplicateUsernameError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    except DuplicateEmailError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    except UserUpdateError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-@router.delete("/{user_id}", status_code=204)
-async def delete_user(user_id: int, db: Session = Depends(get_db)):
-    try:
-        user_service.delete_user(user_id, db)
-    except UserNotFoundError as e:
-        raise HTTPException(status_code = 404, detail = str(e))
-    except SQLAlchemyError as e:
-        raise HTTPException(status_code = 404, detail = str(e))
-```
-
-### 7. app/schemas/user.py
-
-```python
-from pydantic import BaseModel, Field, EmailStr, ConfigDict
-"""
-- id：自动生成。
-- username：3–20 个字符，必填。
-- age：1–120。
-- email：合法邮箱。
-- password：至少 6 位。
-要求请求模型和响应模型分开，响应中不能包含 password。
-"""
-class UserCreate(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    username: str = Field(min_length=3, max_length=20)
-    age: int = Field(ge=1, le=120)
-    email: EmailStr
-    password: str = Field(min_length=6)
-
-class UserUpdate(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    username: str | None = Field(default=None, min_length=3, max_length=20)
-    age: int | None = Field(default=None, ge=1, le=120)
-    email: EmailStr | None = None
-    password: str | None = Field(default=None, min_length=6)
-
-class UserResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    username: str
-    age: int
-    email: EmailStr
-
-class UserPage(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    total: int
-    page: int
-    page_size: int
-    items: list[UserResponse]
-```
-
 ### 8. app/services/user_service.py
 
 ```python
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.schemas.user import  UserCreate, UserUpdate, UserResponse, UserPage
-from app.exceptions import UserNotFoundError, DuplicateUsernameError, DuplicateEmailError, UserCreateError, UserUpdateError, SQLAlchemyError
+from app.exceptions import UserNotFoundError, DuplicateUsernameError, DuplicateEmailError, UserCreateError, UserUpdateError
 from app.models.user import UserTable
 
 """
@@ -354,12 +243,12 @@ def update_user(user_id: int, user: UserUpdate, db: Session) -> UserResponse:
 
     try:
         if "username" in update_data:
-            check_duplicate_username(update_data["username"], db)
+            check_duplicate_username(update_data["username"], db, user_id)
         if "email" in update_data:
-            check_duplicate_email(update_data["email"], db)
+            check_duplicate_email(update_data["email"], db, user_id)
 
         for key, value in update_data.items():
-            if value is not None:
+            if value:
                 setattr(table_user, key, value)
 
         db.commit()
@@ -377,28 +266,34 @@ def delete_user(user_id: int, db: Session):
     user = db.get(UserTable, user_id)
     if not user:
         raise UserNotFoundError("用户不存在")
-    db.delete(user)
     try:
         db.delete(user)
         db.commit()
     except SQLAlchemyError:
         db.rollback()
-        raise SQLAlchemyError("用户删除失败")
+        raise
 
 
-def check_duplicate_username(username: str,db: Session):
+def check_duplicate_username(username: str, db: Session, exclude_user_id: int | None = None):
     query = select(UserTable).where(UserTable.username == username)
+    if exclude_user_id is not None:
+        query = query.where(UserTable.id != exclude_user_id)
+
     existing_username = db.execute(query).scalars().first()  
     if existing_username:
         raise DuplicateUsernameError("用户名重复")
 
-def check_duplicate_email(email: str, db: Session):
+def check_duplicate_email(email: str, db: Session, exclude_user_id: int | None = None):
     query = select(UserTable).where(UserTable.email == email)
+
+    if exclude_user_id is not None:
+        query = query.where(UserTable.id != exclude_user_id)
+
     existing_email = db.execute(query).scalars().first()  
     if existing_email:
         raise DuplicateEmailError("邮箱已重复")
-```
 
+```
 ---
 
 ## 三、其他文件
@@ -418,5 +313,9 @@ email-validator
 ```
 __pycache__/
 *.py[cod]
-.venv
+.venv__pycache__/
+*.py[cod]
+.venv/
+data/*.db
+.env
 ```

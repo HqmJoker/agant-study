@@ -9,8 +9,8 @@ from sqlalchemy import Integer, String
 class UserTable(Base):
     __tablename__ = "users"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key = True, index = True)
-    username: Mapped[str] = mapped_column(String(30), unique = True, index = True, nullable = False)
+    id: Mapped[int] = mapped_column(Integer, primary_key = True)
+    username: Mapped[str] = mapped_column(String(20), unique = True, index = True, nullable = False)
     age: Mapped[int] = mapped_column(Integer, nullable = False)
     email: Mapped[str] = mapped_column(String(255), unique = True, index = True, nullable = False)
     password: Mapped[str] = mapped_column(String(255), nullable = False)

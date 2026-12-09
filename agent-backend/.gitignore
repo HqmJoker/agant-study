@@ -1,7 +1,5 @@
 __pycache__/
 *.py[cod]
-.venv__pycache__/
-*.py[cod]
 .venv/
 data/*.db
 .env
