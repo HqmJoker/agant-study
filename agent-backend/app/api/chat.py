@@ -8,6 +8,7 @@ from app.exceptions import (
     LLMTimeoutError,
     LLMConnectionError,
     LLMProviderError,
+    ConversationNotFoundError,
 )
 from app.database import get_db
 from app.schemas.conversation import Message_History
@@ -52,6 +53,14 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
         raise HTTPException(
             status_code=502,
             detail="模型服务暂时不可用",
+        ) from e
+    
+    except ConversationNotFoundError as e:
+        logger.warning("会话不存在：%s", e)
+
+        raise HTTPException(
+            status_code=404,
+            detail="会话不存在",
         ) from e
 
     except Exception:

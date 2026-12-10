@@ -24,5 +24,6 @@ class Usage(BaseModel):
     total_tokens: int = Field(..., ge=0)
 
 class ChatResponse(BaseModel):
+    conversation_id: str = Field(..., description="会话 ID")
     content: str = Field(..., description="模型回复内容")
     usage: Usage = Field(..., description="token 用量")

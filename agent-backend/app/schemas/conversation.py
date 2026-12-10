@@ -15,6 +15,6 @@ class Message(BaseModel):
     content: str = Field(..., min_length = 1, description="消息内容")
     created_at: datetime = Field(..., description="创建时间")
 
-class Message_History(BaseModel):
+class MessageHistory(BaseModel):
     conversation_id: str = Field(..., min_length = 1, max_length = 256, description="所属会话 ID")
     messages: list[Message] = Field(..., description="消息历史记录")

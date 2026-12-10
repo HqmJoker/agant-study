@@ -4,8 +4,16 @@ import uuid
 
 from app.schemas.conversation import Conversation, Message
 from app.models.conversation import ConversationTable, MessagesTable
+from app.exceptions import ConversationNotFoundError
 
 class ConversationService:
+    def get_conversation(self, db: Session, conversation_id: str) -> Conversation:
+        try:
+            conversation = db.get(ConversationTable, conversation_id)
+            if not conversation:
+                raise ConversationNotFoundError("会话不存在")
+        except Exception as e:
+            raise
     def create_conversation(self, db: Session, title: str) -> Conversation:
         conversation = ConversationTable(
             conversation_id = str(uuid.uuid4()),
@@ -14,24 +22,42 @@ class ConversationService:
         db.add(conversation)
         db.flush()
         return conversation
-
-    def create_msg(self, db: Session, msgObj: dict) -> Message:
+    def create_msg(self, db: Session, msg_obj: dict) -> Message:
         msg = MessagesTable(
-            conversation_id = msgObj["conversation_id"],
-            role = msgObj["role"],
-            content = msgObj["content"]
+            conversation_id = msg_obj["conversation_id"],
+            role = msg_obj["role"],
+            content = msg_obj["content"]
         )
         db.add(msg)
         db.flush()
         return msg
     def get_history_msg(self, db: Session, conversation_id: str) -> list[Message]:
         try:
+            self.get_conversation(db, conversation_id)
             msg_query = (
                 select(MessagesTable)
                 .where(MessagesTable.conversation_id == conversation_id)
-                .order_by(MessagesTable.created_at.asc())
+                .order_by(MessagesTable.created_at.asc(), MessagesTable.id.asc())
             )
             msgs = list(db.execute(msg_query).scalars().all())
             return [Message.model_validate(msg) for msg in msgs]
-        except Exception as e:
-            raise e
+        except ConversationNotFoundError:
+            raise
+        except Exception:
+            raise
+    def save_msg(self, db: Session, conversation_id: str, msg_obj: list[dict]):
+        try:
+            if conversation_id:
+                self.get_conversation(db, conversation_id)
+
+            with db.begin():
+
+                if not conversation_id:
+                    conversation_id = self.create_conversation(db, "新对话").conversation_id
+
+                for msg in msg_obj:
+                    msg["conversation_id"] = conversation_id
+                    msg = self.create_msg(db, msg)
+            return conversation_id
+        except Exception:
+            raise Exception("保存消息失败")

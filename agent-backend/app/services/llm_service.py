@@ -11,9 +11,9 @@ from openai import (
 
 from sqlalchemy.orm import Session
 
-from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError
+from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, ConversationNotFoundError
 from app.schemas.chat import ChatResponse, Usage, Usage
-from app.schemas.conversation import Message_History
+from app.schemas.conversation import MessageHistory
 from app.services.conversation_service import ConversationService
 from app.services.prompt_service import PromptService
 
@@ -70,50 +70,47 @@ class LLMService:
             raise ValueError("max_tokens 必须大于 0")
 
         try:
-            with db.begin():
-                messages = []
-                if conversation_id:
-                    messages = conversation_service.get_history_msg(db, conversation_id)
-                else:
-                    conversation_id = conversation_service.create_conversation(db, "新对话").conversation_id
+            messages = []
+            if conversation_id:
+                messages = conversation_service.get_history_msg(db, conversation_id)
 
-                system_prompt = prompt_service.get_system_prompt(role)
-                messages.insert(0, {"role": "system", "content": system_prompt})
+            system_prompt = prompt_service.get_system_prompt(role)
+            messages.insert(0, {"role": "system", "content": system_prompt})
 
-                user_msg = {"role": "user", "content": prompt, "conversation_id": conversation_id}
+            user_msg = {"role": "user", "content": prompt}
+            messages.append(user_msg)
 
-                messages.append(user_msg)
+            resp = self.client.chat.completions.create(
+                model = self.model,
+                messages = messages,
+                temperature = temperature,
+                top_p = top_p,
+                max_tokens = max_tokens,
+            )
 
-                resp = self.client.chat.completions.create(
-                    model = self.model,
-                    messages = messages,
-                    temperature = temperature,
-                    top_p = top_p,
-                    max_tokens = max_tokens,
+            # 提取模型回复
+            if not resp.choices:
+                raise LLMProviderError("模型未返回有效结果")
+
+            content = resp.choices[0].message.content or ""
+            new_msg = [
+                {**user_msg, "conversation_id": conversation_id},
+                {"role": "assistant", "content": content, "conversation_id": conversation_id},
+            ]
+            conversation_id = conversation_service.save_msg(db, conversation_id, new_msg)
+            
+            # 提取 Token 使用量
+            usage = resp.usage
+
+            return ChatResponse(
+                conversation_id = conversation_id,
+                content = content,
+                usage = Usage(
+                    prompt_tokens = usage.prompt_tokens if usage else 0,
+                    completion_tokens = usage.completion_tokens if usage else 0,
+                    total_tokens = usage.total_tokens if usage else 0,
                 )
-
-                # 提取模型回复
-                if not resp.choices:
-                    raise LLMProviderError("模型未返回有效结果")
-
-                content = resp.choices[0].message.content or ""
-
-                llm_msg = {"role": "assistant", "content": content, "conversation_id": conversation_id}
-
-                conversation_service.create_msg(db, user_msg)
-                conversation_service.create_msg(db, llm_msg)
-
-                # 提取 Token 使用量
-                usage = resp.usage
-
-                return ChatResponse(
-                    content = content,
-                    usage = Usage(
-                        prompt_tokens = usage.prompt_tokens if usage else 0,
-                        completion_tokens = usage.completion_tokens if usage else 0,
-                        total_tokens = usage.total_tokens if usage else 0,
-                    )
-                )
+            )
 
         except APITimeoutError as e:
             raise LLMTimeoutError("模型请求超时") from e
@@ -124,6 +121,9 @@ class LLMService:
         except APIStatusError as e:
             raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
 
-    def get_history_msg(self, db: Session, conversation_id: str) -> Message_History:
+        except ConversationNotFoundError as e:
+            raise
+
+    def get_history_msg(self, db: Session, conversation_id: str) -> MessageHistory:
         messages = conversation_service.get_history_msg(db, conversation_id)
-        return Message_History(conversation_id = conversation_id, messages = messages)
+        return MessageHistory(conversation_id = conversation_id, messages = messages)

@@ -27,3 +27,6 @@ class LLMConnectionError(LLMServiceError):
 
 class LLMProviderError(LLMServiceError):
     pass
+
+class ConversationNotFoundError(Exception):
+    pass

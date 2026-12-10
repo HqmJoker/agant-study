@@ -20,3 +20,5 @@ class MessagesTable(Base):
     role: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+    conversation: Mapped["ConversationTable"] = relationship(back_populates="messages")
