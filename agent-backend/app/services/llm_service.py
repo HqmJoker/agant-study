@@ -40,6 +40,7 @@ class LLMService:
     def chat(
         self,
         prompt: str,
+        system_prompt: str,
         temperature: float = 0.7,
         top_p: float = 0.9,
         max_tokens: int = 1024,
@@ -62,6 +63,7 @@ class LLMService:
             resp = self.client.chat.completions.create(
                 model = self.model,
                 messages = [
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt}
                 ],
                 temperature = temperature,
@@ -80,24 +82,27 @@ class LLMService:
 
         # 提取模型回复
         content = resp.choices[0].message.content or ""
-
+        if not resp.choices:
+            raise LLMProviderError("模型未返回有效结果")
+            
         # 提取 Token 使用量
         usage = resp.usage
 
-        return {
-            "content": content,
-            "usage": {
-                "prompt_tokens": usage.prompt_tokens if usage else 0,
-                "completion_tokens": usage.completion_tokens if usage else 0,
-                "total_tokens": usage.total_tokens if usage else 0,
-            }
-        }
+        return ChatResponse(
+            content = content,
+            usage = Usage(
+                prompt_tokens = usage.prompt_tokens if usage else 0,
+                completion_tokens = usage.completion_tokens if usage else 0,
+                total_tokens = usage.total_tokens if usage else 0,
+            )
+        )
 
 if __name__ == "__main__":
     llm_service = LLMService()
 
     result = llm_service.chat(
-        prompt="请用最简单的语言解释什么是 Agent",
+        prompt="你好",
+        system_prompt="你是一名专业的 Python 助手。",
         temperature=0.7,
         top_p=0.9,
         max_tokens=1024,

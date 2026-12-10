@@ -9,19 +9,24 @@ from app.exceptions import (
     LLMConnectionError,
     LLMProviderError,
 )
+from app.services.prompt_service import PromptService
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 llm_service = LLMService()
+prompt_service = PromptService()
 
 @router.post("", response_model = ChatResponse)
 def chat(request: ChatRequest) -> ChatResponse:
 
     try:
+        system_prompt = prompt_service.get_system_prompt(request.role)
+
         resp = llm_service.chat(
             prompt=request.prompt,
+            system_prompt=system_prompt,
             temperature=request.temperature,
             top_p=request.top_p,
             max_tokens=request.max_tokens,
