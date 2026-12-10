@@ -9,10 +9,18 @@ from openai import (
     APITimeoutError,
 )
 
+from sqlalchemy.orm import Session
+
 from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError
-from app.schemas.chat import ChatResponse
+from app.schemas.chat import ChatResponse, Usage, Usage
+from app.schemas.conversation import Message_History
+from app.services.conversation_service import ConversationService
+from app.services.prompt_service import PromptService
 
 load_dotenv()
+
+prompt_service = PromptService()
+conversation_service = ConversationService()
 
 class LLMService:
     def __init__(self) -> None:
@@ -40,7 +48,9 @@ class LLMService:
     def chat(
         self,
         prompt: str,
-        system_prompt: str,
+        role: str,
+        db: Session,
+        conversation_id: str | None = None,
         temperature: float = 0.7,
         top_p: float = 0.9,
         max_tokens: int = 1024,
@@ -60,16 +70,50 @@ class LLMService:
             raise ValueError("max_tokens 必须大于 0")
 
         try:
-            resp = self.client.chat.completions.create(
-                model = self.model,
-                messages = [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt}
-                ],
-                temperature = temperature,
-                top_p = top_p,
-                max_tokens = max_tokens,
-            )
+            with db.begin():
+                messages = []
+                if conversation_id:
+                    messages = conversation_service.get_history_msg(db, conversation_id)
+                else:
+                    conversation_id = conversation_service.create_conversation(db, "新对话").conversation_id
+
+                system_prompt = prompt_service.get_system_prompt(role)
+                messages.insert(0, {"role": "system", "content": system_prompt})
+
+                user_msg = {"role": "user", "content": prompt, "conversation_id": conversation_id}
+
+                messages.append(user_msg)
+
+                resp = self.client.chat.completions.create(
+                    model = self.model,
+                    messages = messages,
+                    temperature = temperature,
+                    top_p = top_p,
+                    max_tokens = max_tokens,
+                )
+
+                # 提取模型回复
+                if not resp.choices:
+                    raise LLMProviderError("模型未返回有效结果")
+
+                content = resp.choices[0].message.content or ""
+
+                llm_msg = {"role": "assistant", "content": content, "conversation_id": conversation_id}
+
+                conversation_service.create_msg(db, user_msg)
+                conversation_service.create_msg(db, llm_msg)
+
+                # 提取 Token 使用量
+                usage = resp.usage
+
+                return ChatResponse(
+                    content = content,
+                    usage = Usage(
+                        prompt_tokens = usage.prompt_tokens if usage else 0,
+                        completion_tokens = usage.completion_tokens if usage else 0,
+                        total_tokens = usage.total_tokens if usage else 0,
+                    )
+                )
 
         except APITimeoutError as e:
             raise LLMTimeoutError("模型请求超时") from e
@@ -80,33 +124,6 @@ class LLMService:
         except APIStatusError as e:
             raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
 
-        # 提取模型回复
-        content = resp.choices[0].message.content or ""
-        if not resp.choices:
-            raise LLMProviderError("模型未返回有效结果")
-            
-        # 提取 Token 使用量
-        usage = resp.usage
-
-        return ChatResponse(
-            content = content,
-            usage = Usage(
-                prompt_tokens = usage.prompt_tokens if usage else 0,
-                completion_tokens = usage.completion_tokens if usage else 0,
-                total_tokens = usage.total_tokens if usage else 0,
-            )
-        )
-
-if __name__ == "__main__":
-    llm_service = LLMService()
-
-    result = llm_service.chat(
-        prompt="你好",
-        system_prompt="你是一名专业的 Python 助手。",
-        temperature=0.7,
-        top_p=0.9,
-        max_tokens=1024,
-    )
-
-    print("模型回复：", result["content"])
-    print("Token 使用量：", result["usage"])
+    def get_history_msg(self, db: Session, conversation_id: str) -> Message_History:
+        messages = conversation_service.get_history_msg(db, conversation_id)
+        return Message_History(conversation_id = conversation_id, messages = messages)

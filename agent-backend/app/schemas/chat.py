@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, field_validator
 
 class ChatRequest(BaseModel):
+    conversation_id: str | None = Field(default=None, description="会话 ID，可选")
     prompt: str = Field(..., min_length = 1)
     role: str = Field(min_length = 1)
     temperature: float = Field(default = 0.7, ge = 0, le = 2)

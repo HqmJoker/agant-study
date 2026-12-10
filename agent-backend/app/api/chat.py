@@ -1,6 +1,6 @@
 import logging
-
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
+from sqlalchemy.orm import Session
 
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.llm_service import LLMService
@@ -9,24 +9,24 @@ from app.exceptions import (
     LLMConnectionError,
     LLMProviderError,
 )
-from app.services.prompt_service import PromptService
+from app.database import get_db
+from app.schemas.conversation import Message_History
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 llm_service = LLMService()
-prompt_service = PromptService()
 
 @router.post("", response_model = ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
+def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
 
     try:
-        system_prompt = prompt_service.get_system_prompt(request.role)
-
         resp = llm_service.chat(
             prompt=request.prompt,
-            system_prompt=system_prompt,
+            role=request.role,
+            db=db,
+            conversation_id=request.conversation_id,
             temperature=request.temperature,
             top_p=request.top_p,
             max_tokens=request.max_tokens,
@@ -61,3 +61,7 @@ def chat(request: ChatRequest) -> ChatResponse:
             status_code=500,
             detail="服务器内部错误",
         )
+
+@router.get("/{conversation_id}/history")
+def get_history(conversation_id: str, db: Session = Depends(get_db)) -> Message_History:
+    return llm_service.get_history_msg(db, conversation_id)
