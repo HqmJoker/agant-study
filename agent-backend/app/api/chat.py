@@ -74,7 +74,7 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
         )
 
 @router.post("/stream")
-async def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> StreamingResponse:
+def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> StreamingResponse:
 
     try:
         return StreamingResponse(
@@ -134,7 +134,7 @@ async def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> St
 def stream():
     def generate_stream():
         for text in ["你好", "我是", "Python", "专家"]:
-            yield f"{text}\n\n"
+            yield f"data: {json.dumps({'content': text}, ensure_ascii=False)}\n\n"
 
         yield "data: [DONE]\n\n"
 
@@ -147,6 +147,10 @@ def stream():
         }
     )
 
-@router.get("/{conversation_id}/history")
+@router.get("/{conversation_id}/history", response_model = MessageHistory)
 def get_history(conversation_id: str, db: Session = Depends(get_db)) -> MessageHistory:
-    return llm_service.get_history_msg(db, conversation_id)
+    try:
+        msgs = llm_service.get_history_msg(db, conversation_id)
+    except ConversationNotFoundError:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return msgs

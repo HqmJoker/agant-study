@@ -1,18 +1,19 @@
 
 import os
 import json
+import logging
 from dotenv import load_dotenv
 from openai import OpenAI, APIConnectionError, APIStatusError, APITimeoutError
 from sqlalchemy.orm import Session
-from fastapi.responses import StreamingResponse
 
-from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, ConversationNotFoundError
+from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError
 from app.schemas.chat import ChatResponse, Usage
 from app.schemas.conversation import MessageHistory
 from app.services.conversation_service import ConversationService
 from app.services.prompt_service import PromptService
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 prompt_service = PromptService()
 conversation_service = ConversationService()
@@ -125,10 +126,7 @@ class LLMService:
         except APIStatusError as e:
             raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
 
-        except ConversationNotFoundError as e:
-            raise
-
-    async def chat_stream(
+    def chat_stream(
         self,
         prompt: str,
         role: str,
@@ -137,12 +135,7 @@ class LLMService:
         temperature: float = 0.7,
         top_p: float = 0.9,
         max_tokens: int = 1024,
-    ) -> StreamingResponse:
-
-        # 参数校验
-        if not prompt.strip():
-            raise ValueError("Prompt 不能为空")
-
+    ):
         if not 0 <= temperature <= 2:
             raise ValueError("temperature 参数不合法")
 
@@ -152,73 +145,95 @@ class LLMService:
         if max_tokens <= 0:
             raise ValueError("max_tokens 必须大于 0")
 
-        try:
-            messages = []
-            if conversation_id:
-                history = conversation_service.get_history_msg(db, conversation_id)
-                messages = [
-                    {
-                        "role": msg.role,
-                        "content": msg.content
-                    }
-                    for msg in history
-                ]
-            # 结束只读事务
-            db.rollback()
-            
-            system_prompt = prompt_service.get_system_prompt(role)
-            messages.insert(0, {"role": "system", "content": system_prompt})
+        messages = self.prepare_chat_messages(prompt, role, db, conversation_id)
+        user_msg = {"role": "user", "content": prompt}
+        messages.append(user_msg)
 
-            user_msg = {"role": "user", "content": prompt}
-            messages.append(user_msg)
-
+        def generate():
+            content =  ""
             try:
-                resp = self.client.chat.completions.create(
+                with self.client.chat.completions.create(
                     model = self.model,
                     messages = messages,
                     temperature = temperature,
                     top_p = top_p,
                     max_tokens = max_tokens,
                     stream=True,
-                )
-            except Exception as e:
-                yield f"data: {json.dumps({'error': str(e), 'type': 'stream_error'})}\n\n"
-                return                      # ← 关键：终止，不保存
-
-            content =  ""
-
-            try:
-                for chunk in resp:
-                        if chunk.choices and chunk.choices[0].delta.content:
-                            cur_content = chunk.choices[0].delta.content
-                            content += cur_content
-                            if cur_content:
-                                yield cur_content
-                            
-            except Exception as e:
-                error_data = {"error": str(e), "type": "stream_error"}
-                yield f"data: {json.dumps(error_data)}\n\n"
-                return # 防止程序继续往下走
+                ) as resp:
+                    for chunk in resp:
+                        if not chunk.choices:
+                            continue
+                        cur_content = chunk.choices[0].delta.content
+                        if not cur_content:  
+                            continue
+                        content += cur_content
+                        yield self.format_sse({"content": cur_content})
+                                    
+                    new_msg = [
+                        {**user_msg, "conversation_id": conversation_id},
+                        {"role": "assistant", "content": content, "conversation_id": conversation_id},
+                    ]
                 
-            new_msg = [
-                {**user_msg, "conversation_id": conversation_id},
-                {"role": "assistant", "content": content, "conversation_id": conversation_id},
-            ]
+                try:
+                    conversation_id = conversation_service.save_msg(db, conversation_id, new_msg)
+                except Exception as e:
+                    logger.exception("保存聊天记录失败")
+                    yield self.format_error("save_error", "模型回复生成成功，但聊天记录保存失败")
+                    return
 
-            conversation_id = conversation_service.save_msg(db, conversation_id, new_msg)
-
-        except APITimeoutError as e:
-            raise LLMTimeoutError("模型请求超时") from e
-
-        except APIConnectionError as e:
-            raise LLMConnectionError("模型服务连接失败") from e
-
-        except APIStatusError as e:
-            raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
-
-        except ConversationNotFoundError as e:
-            raise
-
+                yield self.format_sse("[DONE]")
+            except APITimeoutError as e:
+                logger.warning("模型流式请求超时：%s", e)
+                yield self.format_error("timeout", "模型请求超时")
+                return
+            except APIConnectionError as e:
+                logger.warning("模型流式连接失败：%s", e)
+                yield self.format_error("connection_error", "模型服务连接失败")
+                return
+            except APIStatusError as e:
+                logger.warning("模型服务返回错误：%s", e)
+                yield self.format_error("provider_error", "模型服务暂时不可用")
+                return
+            except Exception:
+                logger.exception("模型流式生成发生未知异常")
+                yield self.format_error("stream_error", "模型生成过程中发生异常")
+        return generate()
+    
     def get_history_msg(self, db: Session, conversation_id: str) -> MessageHistory:
         messages = conversation_service.get_history_msg(db, conversation_id)
         return MessageHistory(conversation_id = conversation_id, messages = messages)
+    
+    def prepare_chat_messages(self, prompt: str, role: str, db: Session, conversation_id: str | None,):
+        if not prompt.strip():
+            raise ValueError("Prompt 不能为空")
+
+        system_prompt = prompt_service.get_system_prompt(role)
+
+        messages = []
+
+        if conversation_id:
+            history = conversation_service.get_history_msg(db, conversation_id)
+
+            messages = [
+                {"role": msg.role, "content": msg.content}
+                for msg in history
+            ]
+
+            db.rollback()
+
+        messages.insert(0, {"role": "system", "content": system_prompt})
+
+        return messages
+
+    @staticmethod
+    def format_sse(data: dict | str) -> str:
+        if isinstance(data, dict):
+            data = json.dumps(data, ensure_ascii=False)
+        return f"data: {data}\n\n"
+    @staticmethod
+    def format_error(error_type: str, message: str) -> str:
+        data = {
+            "type": error_type,
+            "error": message,
+        }
+        return f"event: error\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
