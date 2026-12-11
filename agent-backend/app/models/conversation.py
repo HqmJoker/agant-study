@@ -1,5 +1,5 @@
 from sqlalchemy import Integer, ForeignKey, String, Text, DateTime
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from datetime import datetime
 from app.database import Base
 
@@ -11,6 +11,8 @@ class ConversationTable(Base):
     title: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+    messages: Mapped[list["MessagesTable"]] = relationship(back_populates="conversation", cascade="all, delete-orphan")
 
 class MessagesTable(Base):
     __tablename__ = "messages"

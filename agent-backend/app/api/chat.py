@@ -11,7 +11,7 @@ from app.exceptions import (
     ConversationNotFoundError,
 )
 from app.database import get_db
-from app.schemas.conversation import Message_History
+from app.schemas.conversation import MessageHistory
 
 logger = logging.getLogger(__name__)
 
@@ -72,5 +72,5 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
         )
 
 @router.get("/{conversation_id}/history")
-def get_history(conversation_id: str, db: Session = Depends(get_db)) -> Message_History:
+def get_history(conversation_id: str, db: Session = Depends(get_db)) -> MessageHistory:
     return llm_service.get_history_msg(db, conversation_id)

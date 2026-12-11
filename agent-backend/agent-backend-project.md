@@ -209,7 +209,7 @@ from app.exceptions import (
     LLMProviderError,
 )
 from app.database import get_db
-from app.schemas.conversation import Message_History
+from app.schemas.conversation import MessageHistory
 
 logger = logging.getLogger(__name__)
 
@@ -262,7 +262,7 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
         )
 
 @router.get("/{conversation_id}/history")
-def get_history(conversation_id: str, db: Session = Depends(get_db)) -> Message_History:
+def get_history(conversation_id: str, db: Session = Depends(get_db)) -> MessageHistory:
     return llm_service.get_history_msg(db, conversation_id)
 ```
 
@@ -525,7 +525,7 @@ class Message(BaseModel):
     content: str = Field(..., min_length = 1, description="消息内容")
     created_at: datetime = Field(..., description="创建时间")
 
-class Message_History(BaseModel):
+class MessageHistory(BaseModel):
     conversation_id: str = Field(..., min_length = 1, max_length = 256, description="所属会话 ID")
     messages: list[Message] = Field(..., description="消息历史记录")
 ```
@@ -632,7 +632,7 @@ from sqlalchemy.orm import Session
 
 from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError
 from app.schemas.chat import ChatResponse, Usage, Usage
-from app.schemas.conversation import Message_History
+from app.schemas.conversation import MessageHistory
 from app.services.conversation_service import ConversationService
 from app.services.prompt_service import PromptService
 
@@ -743,9 +743,9 @@ class LLMService:
         except APIStatusError as e:
             raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
 
-    def get_history_msg(self, db: Session, conversation_id: str) -> Message_History:
+    def get_history_msg(self, db: Session, conversation_id: str) -> MessageHistory:
         messages = conversation_service.get_history_msg(db, conversation_id)
-        return Message_History(conversation_id = conversation_id, messages = messages)
+        return MessageHistory(conversation_id = conversation_id, messages = messages)
 ```
 
 ### 17. app/services/prompt_service.py

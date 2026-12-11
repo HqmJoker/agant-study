@@ -12,7 +12,7 @@ from openai import (
 from sqlalchemy.orm import Session
 
 from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, ConversationNotFoundError
-from app.schemas.chat import ChatResponse, Usage, Usage
+from app.schemas.chat import ChatResponse, Usage
 from app.schemas.conversation import MessageHistory
 from app.services.conversation_service import ConversationService
 from app.services.prompt_service import PromptService
@@ -72,7 +72,14 @@ class LLMService:
         try:
             messages = []
             if conversation_id:
-                messages = conversation_service.get_history_msg(db, conversation_id)
+                history = conversation_service.get_history_msg(db, conversation_id)
+                messages = [
+                    {
+                        "role": msg.role,
+                        "content": msg.content
+                    }
+                    for msg in history
+                ]
 
             system_prompt = prompt_service.get_system_prompt(role)
             messages.insert(0, {"role": "system", "content": system_prompt})
