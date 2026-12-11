@@ -4,11 +4,13 @@ import json
 import logging
 from dotenv import load_dotenv
 from openai import OpenAI, APIConnectionError, APIStatusError, APITimeoutError
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError
+from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, JSONParseError
 from app.schemas.chat import ChatResponse, Usage
 from app.schemas.conversation import MessageHistory
+from app.schemas.extract import ResumeInfo
 from app.services.conversation_service import ConversationService
 from app.services.prompt_service import PromptService
 
@@ -224,6 +226,63 @@ class LLMService:
         messages.insert(0, {"role": "system", "content": system_prompt})
 
         return messages
+
+    def extract_resume(self, text: str) -> ResumeInfo:
+        if not text.strip():
+            raise ValueError("简历内容不能为空")
+
+        system_prompt = prompt_service.get_system_prompt("resume_analysis")
+        json_instruction = (
+            "\n\n请仅输出如下 JSON 结构，不要包含多余文字："
+            '{"experience_years": int, "technical_stack": [str], '
+            '"learning_direction": [str], "career_goal": str}'
+        )
+        messages = [
+            {"role": "system", "content": system_prompt + json_instruction},
+            {"role": "user", "content": text},
+        ]
+        try:
+            resp = self.client.chat.completions.create(
+                model = self.model,
+                messages = messages,
+                temperature = 0.7,
+                top_p = 0.9,
+                max_tokens = 1024,
+                response_format = {"type": "json_object"},
+            )
+
+            if not resp.choices:
+                raise LLMProviderError("模型未返回有效结果")
+
+            content = resp.choices[0].message.content
+
+            if not content:
+                raise LLMProviderError("模型返回内容为空")
+
+            try:
+                data = json.loads(content)
+            except json.JSONDecodeError as e:
+                raise JSONParseError("模型回复解析 JSON 失败") from e
+
+            try:
+                return ResumeInfo.model_validate(data)
+            except ValidationError as e:
+                raise JSONParseError("模型回复数据校验失败") from e
+
+        except APITimeoutError as e:
+            raise LLMTimeoutError("模型请求超时") from e
+
+        except APIConnectionError as e:
+            raise LLMConnectionError("模型服务连接失败") from e
+
+        except APIStatusError as e:
+            raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
+
+        except (JSONParseError, LLMProviderError):
+            raise
+
+        except Exception as e:
+            raise LLMProviderError("模型服务发生未知异常") from e
 
     @staticmethod
     def format_sse(data: dict | str) -> str:

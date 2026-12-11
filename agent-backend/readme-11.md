@@ -1,14 +1,5 @@
-今天的项目实战：给 AI Chat 增加流式聊天接口
-现在把前面的知识应用到你自己的项目。
+day11项目实战：给 AI Chat 增加流式聊天接口
 
-你已经有：
-- FastAPI。
-- LLMService。
-- ConversationService。
-- PromptService。
-- SQLite + SQLAlchemy。
-- 多轮对话历史管理。
-今天不要推翻这些代码，只增加流式能力。
 1. 项目结构
 在原有项目上扩展：
 agent-backend/

@@ -1,4 +1,4 @@
-from app.prompts import PYTHON_EXPERT_PROMPT, TRANSLATOR_PROMPT, CODE_REVIEW_PROMPT
+from app.prompts import PYTHON_EXPERT_PROMPT, TRANSLATOR_PROMPT, CODE_REVIEW_PROMPT, RESUME_ANALYSIS_PROMPT
 
 class PromptService:
     def __init__(self):
@@ -6,6 +6,7 @@ class PromptService:
             "python_expert": PYTHON_EXPERT_PROMPT,
             "translator": TRANSLATOR_PROMPT,
             "code_reviewer": CODE_REVIEW_PROMPT,
+            "resume_analysis": RESUME_ANALYSIS_PROMPT,
         }
 
     def get_system_prompt(self, role: str) -> str:

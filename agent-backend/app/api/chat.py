@@ -1,17 +1,12 @@
 import logging
 from fastapi import APIRouter, HTTPException, Depends
-from fastapi.responses  import StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 import json
 
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.llm_service import LLMService
-from app.exceptions import (
-    LLMTimeoutError,
-    LLMConnectionError,
-    LLMProviderError,
-    ConversationNotFoundError,
-)
+from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, ConversationNotFoundError
 from app.database import get_db
 from app.schemas.conversation import MessageHistory
 
@@ -130,7 +125,7 @@ def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> Streamin
             detail="服务器内部错误",
         )
 
-@router.get("/test")
+@router.post("/test")
 def stream():
     def generate_stream():
         for text in ["你好", "我是", "Python", "专家"]:

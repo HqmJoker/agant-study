@@ -30,3 +30,6 @@ class LLMProviderError(LLMServiceError):
 
 class ConversationNotFoundError(Exception):
     pass
+
+class JSONParseError(Exception):
+    pass

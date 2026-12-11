@@ -2,7 +2,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 import uuid
 
-from app.schemas.conversation import Conversation, Message
+from app.schemas.conversation import Message
 from app.models.conversation import ConversationTable, MessagesTable
 from app.exceptions import ConversationNotFoundError
 
@@ -14,7 +14,6 @@ class ConversationService:
         if not conversation:
             raise ConversationNotFoundError("会话不存在")
         return conversation
-        
     def create_conversation(self, db: Session, title: str) -> ConversationTable:
         conversation = ConversationTable(
             conversation_id = str(uuid.uuid4()),
