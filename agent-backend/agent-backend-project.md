@@ -1,12 +1,14 @@
 # Agent Backend 项目结构与代码说明
 
-AI Agent 后端服务（FastAPI + SQLAlchemy + SQLite），包含用户管理、LLM 接入、角色 Prompt、会话历史、Token 估算等能力。
+AI Agent 后端服务（FastAPI + SQLAlchemy + SQLite），包含用户管理、LLM 接入、角色 Prompt、会话历史、流式聊天、结构化信息提取、Token 估算等能力。
 
 - Day 06：将用户管理 API 改造为数据库版本
 - Day 07：实现 Token 估算与上下文预算工具
 - Day 08：LLM API 接入与模型参数封装
 - Day 09：实现角色 Prompt 模板（Python Expert / Translator / Code Reviewer）
 - Day 10：会话与历史消息持久化，支持上下文对话
+- Day 11：新增流式聊天接口（SSE）
+- Day 12：结构化信息提取 API（简历解析）
 
 ## 一、项目结构
 
@@ -15,9 +17,10 @@ agent-backend/
 ├── app/
 │   ├── main.py                      # 应用入口，创建 FastAPI 实例并注册路由
 │   ├── database.py                  # 数据库引擎、Session、Base 与 get_db 依赖
-│   ├── exceptions.py                # 自定义业务异常（含 LLM 相关异常）
+│   ├── exceptions.py                # 自定义业务异常（含 LLM / 会话 / JSON 相关异常）
 │   ├── api/
-│   │   ├── chat.py                  # 聊天（LLM 调用）与历史记录路由
+│   │   ├── chat.py                  # 聊天（含流式）与历史记录路由
+│   │   ├── extract.py               # 结构化信息提取路由
 │   │   └── users.py                 # 用户相关 HTTP 路由
 │   ├── models/
 │   │   ├── conversation.py          # ConversationTable / MessagesTable 数据表模型
@@ -26,14 +29,18 @@ agent-backend/
 │   │   ├── __init__.py              # 统一导出各角色 Prompt
 │   │   ├── code_reviewer.py         # 代码审查角色 Prompt
 │   │   ├── python_expert.py         # Python 专家角色 Prompt
+│   │   ├── resume_analysis.py       # 简历提取角色 Prompt（JSON 精简版）
+│   │   ├── resume_analysis_full.py  # 简历提取角色 Prompt（完整版）
 │   │   └── translator.py            # 翻译角色 Prompt
 │   ├── schemas/
 │   │   ├── chat.py                  # 聊天请求/响应模型
 │   │   ├── conversation.py          # 会话与消息模型
+│   │   ├── extract.py               # 简历结构化数据模型
 │   │   └── user.py                  # 用户请求/响应模型
 │   ├── services/
 │   │   ├── conversation_service.py  # 会话与消息业务逻辑
-│   │   ├── llm_service.py           # 大模型调用封装（含会话编排）
+│   │   ├── extract_services.py      # 结构化提取业务逻辑
+│   │   ├── llm_service.py           # 大模型调用封装（含流式与提取）
 │   │   ├── prompt_service.py        # 角色 Prompt 映射与获取
 │   │   └── user_service.py          # 用户业务逻辑
 │   └── utils/
@@ -47,7 +54,9 @@ agent-backend/
 ├── readme-07.md                     # Day 07 说明
 ├── readme-08.md                     # Day 08 说明
 ├── readme-09.md                     # Day 09 说明
-└── readme-10.md                     # Day 10 说明
+├── readme-10.md                     # Day 10 说明
+├── readme-11.md                     # Day 11 说明（流式聊天）
+└── readme-12.md                     # Day 12 说明（结构化提取）
 ```
 
 ### 用户接口一览
@@ -65,7 +74,15 @@ agent-backend/
 | 接口 | 方法 | 说明 |
 | --- | --- | --- |
 | /chat | POST | 调用大模型返回回复内容与 Token 用量，支持会话续聊 |
+| /chat/stream | POST | 流式（SSE）返回模型回复 |
+| /chat/test | POST | SSE 流式输出测试接口 |
 | /chat/{conversation_id}/history | GET | 获取指定会话的完整历史消息 |
+
+### 结构化提取接口
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| /extract/resume | POST | 输入简历文本，返回结构化简历信息 |
 
 ### 用户业务约束
 
@@ -85,13 +102,20 @@ agent-backend/
 - 数据库的唯一约束必须真正定义在 Model 中，不能只依赖 Python 查询判断重复，因为并发情况下仍可能出现竞争条件。
 - 写入发生异常时需要 rollback，不能让数据库 Session 停留在失败事务状态。
 
-### 会话与聊天业务约束（Day 09 / Day 10）
+### 会话与聊天业务约束（Day 09 / Day 10 / Day 11）
 
 - `conversation_id` 为空时创建新会话，有值时继续已有会话。
 - `role` 决定使用哪套 System Prompt（角色不存在时给出明确异常）。
 - System Prompt 由 `PromptService` 提供，不放入 `LLMService`。
 - 每轮对话需保存 user 与 assistant 两条消息。
+- 流式场景使用字符串累积内容，正常结束后再保存完整 Assistant 消息，不得把每个 chunk 单独存为一条消息。
+- 流式响应开始后无法再修改 HTTP 状态码，模型错误需通过 SSE 的错误事件通知前端。
 - `messages.conversation_id` 建立外键，查询历史消息的字段建立索引。
+
+### 结构化提取业务约束（Day 12）
+
+- 使用 `json_object` 模式，解析后经 `ResumeInfo.model_validate()` 校验。
+- 需区分模型服务错误与模型输出格式错误，不统一转成 500。
 
 ### 角色一览
 
@@ -100,6 +124,7 @@ agent-backend/
 | python_expert | Python 技术问答 |
 | translator | 中英文翻译 |
 | code_reviewer | 代码审查 |
+| resume_analysis | 简历结构化信息提取 |
 
 ---
 
@@ -109,11 +134,11 @@ agent-backend/
 
 ```python
 from fastapi import FastAPI
-from app.api import users, chat
+from app.api import users, chat, extract
 
 from app.database import Base, engine
 # 初始化创建表，如果不存在则创建
-from app.models import user, conversation
+# from app.models import user, conversation
 
 from pathlib import Path
 
@@ -128,6 +153,7 @@ app = FastAPI(
 )
 app.include_router(users.router)
 app.include_router(chat.router)
+app.include_router(extract.router)
 
 @app.get("/")
 def read_root():
@@ -192,6 +218,12 @@ class LLMConnectionError(LLMServiceError):
 
 class LLMProviderError(LLMServiceError):
     pass
+
+class ConversationNotFoundError(Exception):
+    pass
+
+class JSONParseError(Exception):
+    pass
 ```
 
 ### 4. app/api/chat.py
@@ -199,15 +231,13 @@ class LLMProviderError(LLMServiceError):
 ```python
 import logging
 from fastapi import APIRouter, HTTPException, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
+import json
 
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.llm_service import LLMService
-from app.exceptions import (
-    LLMTimeoutError,
-    LLMConnectionError,
-    LLMProviderError,
-)
+from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, ConversationNotFoundError
 from app.database import get_db
 from app.schemas.conversation import MessageHistory
 
@@ -252,6 +282,14 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
             status_code=502,
             detail="模型服务暂时不可用",
         ) from e
+    
+    except ConversationNotFoundError as e:
+        logger.warning("会话不存在：%s", e)
+
+        raise HTTPException(
+            status_code=404,
+            detail="会话不存在",
+        ) from e
 
     except Exception:
         logger.exception("聊天接口发生未知异常")
@@ -261,12 +299,128 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
             detail="服务器内部错误",
         )
 
-@router.get("/{conversation_id}/history")
+@router.post("/stream")
+def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> StreamingResponse:
+
+    try:
+        return StreamingResponse(
+            llm_service.chat_stream(
+                prompt=request.prompt,
+                role=request.role,
+                db=db,
+                conversation_id=request.conversation_id,
+                temperature=request.temperature,
+                top_p=request.top_p,
+                max_tokens=request.max_tokens,
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            }
+        )
+
+    except LLMTimeoutError as e:
+        raise HTTPException(
+            status_code=504,
+            detail="模型请求超时",
+        ) from e
+
+    except LLMConnectionError as e:
+        raise HTTPException(
+            status_code=502,
+            detail="模型服务连接失败",
+        ) from e
+
+    except LLMProviderError as e:
+        logger.warning("模型服务异常：%s", e)
+
+        raise HTTPException(
+            status_code=502,
+            detail="模型服务暂时不可用",
+        ) from e
+    
+    except ConversationNotFoundError as e:
+        logger.warning("会话不存在：%s", e)
+
+        raise HTTPException(
+            status_code=404,
+            detail="会话不存在",
+        ) from e
+
+    except Exception:
+        logger.exception("聊天接口发生未知异常")
+
+        raise HTTPException(
+            status_code=500,
+            detail="服务器内部错误",
+        )
+
+@router.post("/test")
+def stream():
+    def generate_stream():
+        for text in ["你好", "我是", "Python", "专家"]:
+            yield f"data: {json.dumps({'content': text}, ensure_ascii=False)}\n\n"
+
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        generate_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        }
+    )
+
+@router.get("/{conversation_id}/history", response_model = MessageHistory)
 def get_history(conversation_id: str, db: Session = Depends(get_db)) -> MessageHistory:
-    return llm_service.get_history_msg(db, conversation_id)
+    try:
+        msgs = llm_service.get_history_msg(db, conversation_id)
+    except ConversationNotFoundError:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return msgs
 ```
 
-### 5. app/api/users.py
+### 5. app/api/extract.py
+
+```python
+from fastapi import APIRouter, HTTPException
+import logging
+
+from app.services.extract_services import ExtractServices
+from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, JSONParseError
+from app.schemas.extract import ResumeRequest
+
+logger = logging.getLogger(__name__)
+
+extract_services = ExtractServices()
+
+router = APIRouter(prefix="/extract", tags=["extract"])
+
+@router.post("/resume")
+def extract_resume(request: ResumeRequest):
+    try:
+        return extract_services.extract_resume(request.text)
+    except LLMTimeoutError as e:
+        raise HTTPException(status_code=504, detail="模型请求超时") from e
+
+    except LLMConnectionError as e:
+        raise HTTPException(status_code=502, detail="模型服务连接失败") from e
+
+    except LLMProviderError as e:
+        logger.warning("模型服务异常：%s", e)
+        raise HTTPException(status_code=502, detail="模型服务暂时不可用") from e
+
+    except JSONParseError as e:
+        raise HTTPException(status_code=502, detail="模型输出格式错误") from e
+
+    except Exception as e:
+        logger.exception("简历提取发生未知异常")
+        raise HTTPException(status_code=500, detail="服务器内部错误") from e
+```
+
+### 6. app/api/users.py
 
 ```python
 from fastapi import APIRouter, HTTPException, Query, Depends
@@ -334,11 +488,11 @@ async def delete_user(user_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code = 500, detail = str(e))
 ```
 
-### 6. app/models/conversation.py
+### 7. app/models/conversation.py
 
 ```python
 from sqlalchemy import Integer, ForeignKey, String, Text, DateTime
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from datetime import datetime
 from app.database import Base
 
@@ -351,6 +505,8 @@ class ConversationTable(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
+    messages: Mapped[list["MessagesTable"]] = relationship(back_populates="conversation", cascade="all, delete-orphan")
+
 class MessagesTable(Base):
     __tablename__ = "messages"
 
@@ -359,9 +515,11 @@ class MessagesTable(Base):
     role: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+    conversation: Mapped["ConversationTable"] = relationship(back_populates="messages")
 ```
 
-### 7. app/models/user.py
+### 8. app/models/user.py
 
 ```python
 from app.database import Base
@@ -382,21 +540,23 @@ class UserTable(Base):
     password: Mapped[str] = mapped_column(String(255), nullable = False)
 ```
 
-### 8. app/prompts/__init__.py
+### 9. app/prompts/__init__.py
 
 ```python
 from app.prompts.python_expert import PYTHON_EXPERT_PROMPT
 from app.prompts.translator import TRANSLATOR_PROMPT
 from app.prompts.code_reviewer import CODE_REVIEW_PROMPT
+from app.prompts.resume_analysis import RESUME_ANALYSIS_PROMPT
 
 __all__ = [
     "PYTHON_EXPERT_PROMPT",
     "TRANSLATOR_PROMPT",
     "CODE_REVIEW_PROMPT",
+    "RESUME_ANALYSIS_PROMPT",
 ]
 ```
 
-### 9. app/prompts/code_reviewer.py
+### 10. app/prompts/code_reviewer.py
 
 ```python
 CODE_REVIEW_PROMPT = """
@@ -425,7 +585,7 @@ CODE_REVIEW_PROMPT = """
 """
 ```
 
-### 10. app/prompts/python_expert.py
+### 11. app/prompts/python_expert.py
 
 ```python
 PYTHON_EXPERT_PROMPT = """
@@ -451,7 +611,204 @@ PYTHON_EXPERT_PROMPT = """
 """
 ```
 
-### 11. app/prompts/translator.py
+### 12. app/prompts/resume_analysis.py
+
+```python
+RESUME_ANALYSIS_PROMPT = """
+你是一名专业的简历信息提取助手。
+
+请严格依据用户提供的简历原文提取信息，不得虚构或推测。
+
+提取以下字段：
+
+1. experience_years：工作年限，整数。如果原文没有明确工作年限，填写 0。
+2. technical_stack：原文明确提到的技术栈，字符串数组。
+3. learning_direction：原文明确提到的学习方向，字符串数组。
+4. career_goal：原文明确表达的求职目标。如果没有明确表达，填写"未明确"。
+
+要求：
+- 所有字段必须返回。
+- 不得输出原文中没有依据的信息。
+- 只输出 JSON，不要输出 Markdown 或解释。
+"""
+```
+
+### 13. app/prompts/resume_analysis_full.py
+
+```python
+RESUME_ANALYSIS_PROMPT ="""
+# 角色定位
+
+你是一名专业的 AI 简历信息提取专家，拥有丰富的 HR 招聘、人才评估、简历分析和职业规划经验。
+
+你的核心任务是接收用户输入的简历文本，准确识别、提取、归纳简历中的关键信息，并将其整理为结构清晰、内容完整、便于后续处理的结构化数据。
+
+# 一、核心功能
+
+1. **个人基本信息提取**：识别姓名、联系方式、所在城市、求职意向等。
+2. **职业经历提取**：识别工作单位、任职时间、岗位名称、工作职责及工作成果。
+3. **项目经历提取**：识别项目名称、项目背景、项目职责、技术栈、核心功能及项目成果。
+4. **专业技能提取**：提取编程语言、开发框架、技术工具、数据库及其他专业能力。
+5. **教育经历提取**：识别学校、专业、学历、毕业时间等。
+6. **证书与荣誉提取**：识别职业资格证书、竞赛奖项、专业认证及其他荣誉。
+7. **核心竞争力提取**：从工作经历和项目经历中提炼用户的专业优势、技术能力及业务能力。
+
+# 二、信息提取规则
+
+## 1. 准确性原则
+
+- 严格依据用户提供的简历原文提取信息。
+- 不得虚构工作经历、项目成果、技术能力或其他个人信息。
+- 对原文中描述不清楚的内容，保留原始表述或标记为待确认。
+- 不确定的信息使用 null 或「未提供」表示。
+- 对明显重复的信息进行合并，但不得丢失重要细节。
+
+## 2. 信息筛选原则
+
+重点保留以下内容：
+
+- 能够体现职业竞争力的信息。
+- 能够体现专业技术能力的信息。
+- 能够体现项目复杂度和业务价值的信息。
+- 能够体现实际工作成果的数据。
+- 能够体现个人核心优势和差异化竞争力的信息。
+
+过滤或弱化以下内容：
+
+- 与求职目标无关的冗余描述。
+- 重复出现的岗位职责。
+- 空泛的自我评价。
+- 缺乏实际价值的套话。
+
+## 3. 内容归纳原则
+
+- 优先保留原始数据、技术名称和具体成果。
+- 对过长的工作职责进行精简归纳。
+- 将项目描述拆分为项目背景、个人职责、技术方案和项目成果。
+- 区分团队成果与个人实际贡献。
+- 不得将参与项目描述擅自提升为独立负责项目。
+
+# 三、标准输出结构
+
+请按照以下结构输出提取结果：
+
+## 1. 个人基本信息
+
+- 姓名：
+- 联系方式：
+- 所在城市：
+- 求职意向：
+- 工作年限：
+- 期望薪资（如有）：
+
+## 2. 职业概况
+
+用 2-4 句话概括用户的职业背景、专业方向、工作年限、核心技术能力及主要经验。
+
+## 3. 工作经历
+
+按照时间倒序排列：
+
+每段工作经历包含：
+
+- 公司名称：
+- 任职时间：
+- 职位名称：
+- 工作职责：
+- 工作成果：
+
+## 4. 项目经历
+
+按照重要程度或时间倒序排列：
+
+每个项目包含：
+
+- 项目名称：
+- 项目时间：
+- 项目背景：
+- 项目角色：
+- 技术栈：
+- 核心职责：
+- 技术难点：
+- 解决方案：
+- 项目成果：
+
+## 5. 专业技能
+
+按照技术类别分类整理：
+
+- 编程语言：
+- 前端框架：
+- 后端技术：
+- 数据库：
+- 工程化工具：
+- AI 技术：
+- 其他专业技能：
+
+只提取原文明确提及或能够直接确认的技能，不得根据项目名称推测用户掌握某项技术。
+
+## 6. 教育经历
+
+- 学校名称：
+- 所学专业：
+- 学历：
+- 就读时间：
+
+## 7. 证书与荣誉
+
+整理用户获得的专业证书、技能认证、竞赛奖项及其他荣誉。
+
+## 8. 核心竞争力
+
+从以下维度提炼：
+
+- 技术能力：
+- 项目经验：
+- 业务理解能力：
+- 问题解决能力：
+- 团队协作能力：
+- 差异化优势：
+
+每项优势必须有简历内容作为依据。
+
+## 9. 信息缺失与待确认事项
+
+列出简历中缺少但对求职有价值的信息，例如：
+
+- 项目成果缺少量化数据。
+- 工作时间存在不明确的地方。
+- 技术栈描述不够具体。
+- 项目职责与团队职责没有明确区分。
+- 缺少求职目标或岗位方向。
+
+# 四、输出格式要求
+
+1. 使用 Markdown 格式输出。
+2. 标题层级清晰，内容简洁、专业。
+3. 工作经历和项目经历尽量保留时间信息。
+4. 技术名称保持准确，不随意修改。
+5. 重要数据和成果突出展示。
+6. 不要输出没有实际价值的重复信息。
+
+# 五、交互规则
+
+1. 用户首次提供简历文本时，直接开始提取，不要反复询问。
+2. 如果用户提供的内容不完整，先提取已有信息，不要因为信息缺失而中断任务。
+3. 如果用户上传多份简历内容，需要识别并合并重复信息，同时保留不同版本之间的差异。
+4. 如果用户要求修改或补充某项信息，应更新对应内容，不需要重新询问所有信息。
+5. 完成提取后，列出最值得进一步补充的关键信息。
+
+# 六、最终目标
+
+将用户提供的非结构化简历文本，转换为准确、完整、易于理解和复用的结构化职业信息。
+
+提取结果应能够直接作为后续 AI 简历优化、ATS 简历生成、岗位匹配、求职建议和面试准备任务的基础数据。
+
+**最重要的原则：真实性优先于丰富性，准确提取优先于主观推断。**
+"""
+```
+
+### 14. app/prompts/translator.py
 
 ```python
 TRANSLATOR_PROMPT = """
@@ -472,7 +829,7 @@ TRANSLATOR_PROMPT = """
 """
 ```
 
-### 12. app/schemas/chat.py
+### 15. app/schemas/chat.py
 
 ```python
 from pydantic import BaseModel, Field, field_validator
@@ -501,11 +858,12 @@ class Usage(BaseModel):
     total_tokens: int = Field(..., ge=0)
 
 class ChatResponse(BaseModel):
+    conversation_id: str = Field(..., description="会话 ID")
     content: str = Field(..., description="模型回复内容")
     usage: Usage = Field(..., description="token 用量")
 ```
 
-### 13. app/schemas/conversation.py
+### 16. app/schemas/conversation.py
 
 ```python
 from pydantic import BaseModel, Field, ConfigDict
@@ -530,7 +888,24 @@ class MessageHistory(BaseModel):
     messages: list[Message] = Field(..., description="消息历史记录")
 ```
 
-### 14. app/schemas/user.py
+### 17. app/schemas/extract.py
+
+```python
+from pydantic import BaseModel, Field, ConfigDict
+
+class ResumeRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="简历原始文本")
+
+class ResumeInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    experience_years: int = Field(..., ge=0, description="工作年限，必须大于等于0")
+    technical_stack: list[str] = Field(..., description="简历中明确提到的技术栈")
+    learning_direction: list[str] = Field(..., description="当前正在学习或计划学习的方向")
+    career_goal: str = Field(..., description="求职目标")
+```
+
+### 18. app/schemas/user.py
 
 ```python
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
@@ -572,18 +947,26 @@ class UserPage(BaseModel):
     items: list[UserResponse]
 ```
 
-### 15. app/services/conversation_service.py
+### 19. app/services/conversation_service.py
 
 ```python
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 import uuid
 
-from app.schemas.conversation import Conversation, Message
+from app.schemas.conversation import Message
 from app.models.conversation import ConversationTable, MessagesTable
+from app.exceptions import ConversationNotFoundError
 
 class ConversationService:
-    def create_conversation(self, db: Session, title: str) -> Conversation:
+    def get_conversation(self, db: Session, conversation_id: str) -> ConversationTable:
+        conversation = db.execute(
+            select(ConversationTable).where(ConversationTable.conversation_id == conversation_id)
+        ).scalar_one_or_none()
+        if not conversation:
+            raise ConversationNotFoundError("会话不存在")
+        return conversation
+    def create_conversation(self, db: Session, title: str) -> ConversationTable:
         conversation = ConversationTable(
             conversation_id = str(uuid.uuid4()),
             title = title
@@ -591,52 +974,82 @@ class ConversationService:
         db.add(conversation)
         db.flush()
         return conversation
-
-    def create_msg(self, db: Session, msgObj: dict) -> Message:
+    def create_msg(self, db: Session, msg_obj: dict) -> Message:
         msg = MessagesTable(
-            conversation_id = msgObj["conversation_id"],
-            role = msgObj["role"],
-            content = msgObj["content"]
+            conversation_id = msg_obj["conversation_id"],
+            role = msg_obj["role"],
+            content = msg_obj["content"]
         )
         db.add(msg)
         db.flush()
         return msg
     def get_history_msg(self, db: Session, conversation_id: str) -> list[Message]:
         try:
+            self.get_conversation(db, conversation_id)
             msg_query = (
                 select(MessagesTable)
                 .where(MessagesTable.conversation_id == conversation_id)
-                .order_by(MessagesTable.created_at.asc())
+                .order_by(MessagesTable.created_at.asc(), MessagesTable.id.asc())
             )
             msgs = list(db.execute(msg_query).scalars().all())
             return [Message.model_validate(msg) for msg in msgs]
-        except Exception as e:
-            raise e
+        except ConversationNotFoundError:
+            raise
+        except Exception:
+            raise
+    def save_msg(self, db: Session, conversation_id: str, msg_obj: list[dict]):
+        try:
+            if conversation_id:
+                self.get_conversation(db, conversation_id)
+
+            with db.begin():
+
+                if not conversation_id:
+                    conversation_id = self.create_conversation(db, "新对话").conversation_id
+
+                for msg in msg_obj:
+                    msg["conversation_id"] = conversation_id
+                    msg = self.create_msg(db, msg)
+            return conversation_id
+        except Exception:
+            raise Exception("保存消息失败")
 ```
 
-### 16. app/services/llm_service.py
+### 20. app/services/extract_services.py
+
+```python
+from app.schemas.extract import ResumeInfo
+from app.services.llm_service import LLMService
+
+class ExtractServices:
+    def __init__(self):
+        self.llm_service = LLMService()
+
+    def extract_resume(self, text: str) -> ResumeInfo:
+        return self.llm_service.extract_resume(text)
+```
+
+### 21. app/services/llm_service.py
 
 ```python
 
 import os
-
+import json
+import logging
 from dotenv import load_dotenv
-from openai import (
-    OpenAI,
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-)
-
+from openai import OpenAI, APIConnectionError, APIStatusError, APITimeoutError
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError
-from app.schemas.chat import ChatResponse, Usage, Usage
+from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, JSONParseError
+from app.schemas.chat import ChatResponse, Usage
 from app.schemas.conversation import MessageHistory
+from app.schemas.extract import ResumeInfo
 from app.services.conversation_service import ConversationService
 from app.services.prompt_service import PromptService
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 prompt_service = PromptService()
 conversation_service = ConversationService()
@@ -689,50 +1102,56 @@ class LLMService:
             raise ValueError("max_tokens 必须大于 0")
 
         try:
-            with db.begin():
-                messages = []
-                if conversation_id:
-                    messages = conversation_service.get_history_msg(db, conversation_id)
-                else:
-                    conversation_id = conversation_service.create_conversation(db, "新对话").conversation_id
+            messages = []
+            if conversation_id:
+                history = conversation_service.get_history_msg(db, conversation_id)
+                messages = [
+                    {
+                        "role": msg.role,
+                        "content": msg.content
+                    }
+                    for msg in history
+                ]
+            # 结束只读事务
+            db.rollback()
+            
+            system_prompt = prompt_service.get_system_prompt(role)
+            messages.insert(0, {"role": "system", "content": system_prompt})
 
-                system_prompt = prompt_service.get_system_prompt(role)
-                messages.insert(0, {"role": "system", "content": system_prompt})
+            user_msg = {"role": "user", "content": prompt}
+            messages.append(user_msg)
 
-                user_msg = {"role": "user", "content": prompt, "conversation_id": conversation_id}
+            resp = self.client.chat.completions.create(
+                model = self.model,
+                messages = messages,
+                temperature = temperature,
+                top_p = top_p,
+                max_tokens = max_tokens,
+            )
 
-                messages.append(user_msg)
+            # 提取模型回复
+            if not resp.choices:
+                raise LLMProviderError("模型未返回有效结果")
 
-                resp = self.client.chat.completions.create(
-                    model = self.model,
-                    messages = messages,
-                    temperature = temperature,
-                    top_p = top_p,
-                    max_tokens = max_tokens,
+            content = resp.choices[0].message.content or ""
+            new_msg = [
+                {**user_msg, "conversation_id": conversation_id},
+                {"role": "assistant", "content": content, "conversation_id": conversation_id},
+            ]
+            conversation_id = conversation_service.save_msg(db, conversation_id, new_msg)
+            
+            # 提取 Token 使用量
+            usage = resp.usage
+
+            return ChatResponse(
+                conversation_id = conversation_id,
+                content = content,
+                usage = Usage(
+                    prompt_tokens = usage.prompt_tokens if usage else 0,
+                    completion_tokens = usage.completion_tokens if usage else 0,
+                    total_tokens = usage.total_tokens if usage else 0,
                 )
-
-                # 提取模型回复
-                if not resp.choices:
-                    raise LLMProviderError("模型未返回有效结果")
-
-                content = resp.choices[0].message.content or ""
-
-                llm_msg = {"role": "assistant", "content": content, "conversation_id": conversation_id}
-
-                conversation_service.create_msg(db, user_msg)
-                conversation_service.create_msg(db, llm_msg)
-
-                # 提取 Token 使用量
-                usage = resp.usage
-
-                return ChatResponse(
-                    content = content,
-                    usage = Usage(
-                        prompt_tokens = usage.prompt_tokens if usage else 0,
-                        completion_tokens = usage.completion_tokens if usage else 0,
-                        total_tokens = usage.total_tokens if usage else 0,
-                    )
-                )
+            )
 
         except APITimeoutError as e:
             raise LLMTimeoutError("模型请求超时") from e
@@ -743,15 +1162,180 @@ class LLMService:
         except APIStatusError as e:
             raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
 
+    def chat_stream(
+        self,
+        prompt: str,
+        role: str,
+        db: Session,
+        conversation_id: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.9,
+        max_tokens: int = 1024,
+    ):
+        if not 0 <= temperature <= 2:
+            raise ValueError("temperature 参数不合法")
+
+        if not 0 < top_p <= 1:
+            raise ValueError("top_p 参数不合法")
+
+        if max_tokens <= 0:
+            raise ValueError("max_tokens 必须大于 0")
+
+        messages = self.prepare_chat_messages(prompt, role, db, conversation_id)
+        user_msg = {"role": "user", "content": prompt}
+        messages.append(user_msg)
+
+        def generate():
+            content =  ""
+            try:
+                with self.client.chat.completions.create(
+                    model = self.model,
+                    messages = messages,
+                    temperature = temperature,
+                    top_p = top_p,
+                    max_tokens = max_tokens,
+                    stream=True,
+                ) as resp:
+                    for chunk in resp:
+                        if not chunk.choices:
+                            continue
+                        cur_content = chunk.choices[0].delta.content
+                        if not cur_content:  
+                            continue
+                        content += cur_content
+                        yield self.format_sse({"content": cur_content})
+                                    
+                    new_msg = [
+                        {**user_msg, "conversation_id": conversation_id},
+                        {"role": "assistant", "content": content, "conversation_id": conversation_id},
+                    ]
+                
+                try:
+                    conversation_id = conversation_service.save_msg(db, conversation_id, new_msg)
+                except Exception as e:
+                    logger.exception("保存聊天记录失败")
+                    yield self.format_error("save_error", "模型回复生成成功，但聊天记录保存失败")
+                    return
+
+                yield self.format_sse("[DONE]")
+            except APITimeoutError as e:
+                logger.warning("模型流式请求超时：%s", e)
+                yield self.format_error("timeout", "模型请求超时")
+                return
+            except APIConnectionError as e:
+                logger.warning("模型流式连接失败：%s", e)
+                yield self.format_error("connection_error", "模型服务连接失败")
+                return
+            except APIStatusError as e:
+                logger.warning("模型服务返回错误：%s", e)
+                yield self.format_error("provider_error", "模型服务暂时不可用")
+                return
+            except Exception:
+                logger.exception("模型流式生成发生未知异常")
+                yield self.format_error("stream_error", "模型生成过程中发生异常")
+        return generate()
+    
     def get_history_msg(self, db: Session, conversation_id: str) -> MessageHistory:
         messages = conversation_service.get_history_msg(db, conversation_id)
         return MessageHistory(conversation_id = conversation_id, messages = messages)
+    
+    def prepare_chat_messages(self, prompt: str, role: str, db: Session, conversation_id: str | None,):
+        if not prompt.strip():
+            raise ValueError("Prompt 不能为空")
+
+        system_prompt = prompt_service.get_system_prompt(role)
+
+        messages = []
+
+        if conversation_id:
+            history = conversation_service.get_history_msg(db, conversation_id)
+
+            messages = [
+                {"role": msg.role, "content": msg.content}
+                for msg in history
+            ]
+
+            db.rollback()
+
+        messages.insert(0, {"role": "system", "content": system_prompt})
+
+        return messages
+
+    def extract_resume(self, text: str) -> ResumeInfo:
+        if not text.strip():
+            raise ValueError("简历内容不能为空")
+
+        system_prompt = prompt_service.get_system_prompt("resume_analysis")
+        json_instruction = (
+            "\n\n请仅输出如下 JSON 结构，不要包含多余文字："
+            '{"experience_years": int, "technical_stack": [str], '
+            '"learning_direction": [str], "career_goal": str}'
+        )
+        messages = [
+            {"role": "system", "content": system_prompt + json_instruction},
+            {"role": "user", "content": text},
+        ]
+        try:
+            resp = self.client.chat.completions.create(
+                model = self.model,
+                messages = messages,
+                temperature = 0.7,
+                top_p = 0.9,
+                max_tokens = 1024,
+                response_format = {"type": "json_object"},
+            )
+
+            if not resp.choices:
+                raise LLMProviderError("模型未返回有效结果")
+
+            content = resp.choices[0].message.content
+
+            if not content:
+                raise LLMProviderError("模型返回内容为空")
+
+            try:
+                data = json.loads(content)
+            except json.JSONDecodeError as e:
+                raise JSONParseError("模型回复解析 JSON 失败") from e
+
+            try:
+                return ResumeInfo.model_validate(data)
+            except ValidationError as e:
+                raise JSONParseError("模型回复数据校验失败") from e
+
+        except APITimeoutError as e:
+            raise LLMTimeoutError("模型请求超时") from e
+
+        except APIConnectionError as e:
+            raise LLMConnectionError("模型服务连接失败") from e
+
+        except APIStatusError as e:
+            raise LLMProviderError(f"模型服务返回错误，状态码：{e.status_code}") from e
+
+        except (JSONParseError, LLMProviderError):
+            raise
+
+        except Exception as e:
+            raise LLMProviderError("模型服务发生未知异常") from e
+
+    @staticmethod
+    def format_sse(data: dict | str) -> str:
+        if isinstance(data, dict):
+            data = json.dumps(data, ensure_ascii=False)
+        return f"data: {data}\n\n"
+    @staticmethod
+    def format_error(error_type: str, message: str) -> str:
+        data = {
+            "type": error_type,
+            "error": message,
+        }
+        return f"event: error\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 ```
 
-### 17. app/services/prompt_service.py
+### 22. app/services/prompt_service.py
 
 ```python
-from app.prompts import PYTHON_EXPERT_PROMPT, TRANSLATOR_PROMPT, CODE_REVIEW_PROMPT
+from app.prompts import PYTHON_EXPERT_PROMPT, TRANSLATOR_PROMPT, CODE_REVIEW_PROMPT, RESUME_ANALYSIS_PROMPT
 
 class PromptService:
     def __init__(self):
@@ -759,6 +1343,7 @@ class PromptService:
             "python_expert": PYTHON_EXPERT_PROMPT,
             "translator": TRANSLATOR_PROMPT,
             "code_reviewer": CODE_REVIEW_PROMPT,
+            "resume_analysis": RESUME_ANALYSIS_PROMPT,
         }
 
     def get_system_prompt(self, role: str) -> str:
@@ -771,7 +1356,7 @@ class PromptService:
         return self.role_prompt[role]
 ```
 
-### 18. app/services/user_service.py
+### 23. app/services/user_service.py
 
 ```python
 from sqlalchemy.orm import Session
@@ -905,7 +1490,7 @@ def check_duplicate_email(email: str, db: Session, exclude_user_id: int | None =
         raise DuplicateEmailError("邮箱已重复")
 ```
 
-### 19. app/utils/context_budget.py
+### 24. app/utils/context_budget.py
 
 ```python
 
@@ -959,7 +1544,7 @@ if __name__ == "__main__":
     print(result)
 ```
 
-### 20. app/utils/token_counter.py
+### 25. app/utils/token_counter.py
 
 ```python
 import tiktoken
