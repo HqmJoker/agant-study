@@ -60,7 +60,8 @@ export interface MessageHistoryResponse {
 export interface ConversationMeta {
   conversation_id: string
   title: string
-  role: AgentRole
+  role?: AgentRole
+  created_at?: string
   updated_at: string
 }
 

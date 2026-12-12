@@ -42,7 +42,7 @@ async function handleSelectConversation(id: string) {
       </div>
       <div>
         <div class="brand-title">Agent Workbench</div>
-        <div class="brand-sub">Week 2 · AI Chat & Extract</div>
+        <!-- <div class="brand-sub">Week 2 · AI Chat & Extract</div> -->
       </div>
     </div>
 
@@ -57,7 +57,7 @@ async function handleSelectConversation(id: string) {
       </RouterLink>
       <RouterLink to="/users" class="nav-item" active-class="active">
         <Users :size="16" />
-        <span>用户管理 (Day 06)</span>
+        <span>用户管理</span>
       </RouterLink>
     </nav>
 

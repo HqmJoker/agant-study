@@ -57,7 +57,7 @@ async function handleExtract() {
   <div class="extract-page">
     <header class="page-header">
       <div>
-        <h2>结构化简历信息提取 (Day 12)</h2>
+        <h2>结构化简历信息提取</h2>
         <p>调用 POST /extract/resume（JSON Object 模式 + Pydantic ResumeInfo 严格校验）</p>
       </div>
       <div class="sample-actions">

@@ -8,7 +8,7 @@ from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.llm_service import LLMService
 from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, ConversationNotFoundError
 from app.database import get_db
-from app.schemas.conversation import MessageHistory
+from app.schemas.conversation import MessageHistory, Conversation
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +125,18 @@ def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> Streamin
             detail="服务器内部错误",
         )
 
+@router.get("/conversations", response_model=list[Conversation])
+def list_conversations(db: Session = Depends(get_db)) -> list[Conversation]:
+    return llm_service.list_conversations(db)
+
+@router.get("/{conversation_id}/history", response_model = MessageHistory)
+def get_history(conversation_id: str, db: Session = Depends(get_db)) -> MessageHistory:
+    try:
+        msgs = llm_service.get_history_msg(db, conversation_id)
+    except ConversationNotFoundError:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return msgs
+
 @router.post("/test")
 def stream():
     def generate_stream():
@@ -141,11 +153,3 @@ def stream():
             "X-Accel-Buffering": "no",
         }
     )
-
-@router.get("/{conversation_id}/history", response_model = MessageHistory)
-def get_history(conversation_id: str, db: Session = Depends(get_db)) -> MessageHistory:
-    try:
-        msgs = llm_service.get_history_msg(db, conversation_id)
-    except ConversationNotFoundError:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    return msgs

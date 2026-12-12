@@ -51,9 +51,8 @@ export const useChatStore = defineStore('chat', () => {
     conversations.value.find((c) => c.conversation_id === activeConversationId.value) || null
   )
 
-  // 估算当前会话的上下文预算（结合 Day 07 工具逻辑）
   const contextBudget = computed(() => {
-    const systemTokens = 350 // System Prompt 预估基线
+    const systemTokens = 350
     const historyTokens = messages.value.reduce(
       (sum, msg) => sum + estimateTextTokens(msg.content),
       0
@@ -88,7 +87,8 @@ export const useChatStore = defineStore('chat', () => {
 
   function upsertConversationMeta(conversationId: string, firstPrompt: string) {
     const now = new Date().toISOString()
-    const title = firstPrompt.trim().slice(0, 24) || '新会话'
+    const trimmed = firstPrompt.trim()
+    const title = trimmed.length > 30 ? `${trimmed.slice(0, 30)}...` : trimmed || '新对话'
     const idx = conversations.value.findIndex((c) => c.conversation_id === conversationId)
 
     if (idx === -1) {
@@ -96,14 +96,15 @@ export const useChatStore = defineStore('chat', () => {
         conversation_id: conversationId,
         title,
         role: configStore.role,
+        created_at: now,
         updated_at: now,
       })
     } else {
       conversations.value[idx] = {
         ...conversations.value[idx],
+        role: configStore.role,
         updated_at: now,
       }
-      // 置顶最近活跃会话
       const [item] = conversations.value.splice(idx, 1)
       conversations.value.unshift(item)
     }
@@ -113,9 +114,17 @@ export const useChatStore = defineStore('chat', () => {
 
   async function syncConversations() {
     const serverList = await fetchConversationsFromServer()
-    if (serverList && serverList.length > 0) {
-      conversations.value = serverList
-      saveLocalConversations(serverList)
+    if (serverList !== null) {
+      const localRoleMap = new Map(
+        conversations.value
+          .filter((c) => c.role)
+          .map((c) => [c.conversation_id, c.role])
+      )
+      conversations.value = serverList.map((item) => ({
+        ...item,
+        role: item.role ?? localRoleMap.get(item.conversation_id),
+      }))
+      saveLocalConversations(conversations.value)
     }
   }
 
@@ -225,7 +234,6 @@ export const useChatStore = defineStore('chat', () => {
       max_tokens: configStore.max_tokens,
     }
 
-    // 拿到响应式数组中对应元素引用，保证流式追加即时触发视图更新
     const targetMsg = messages.value[messages.value.length - 1]
 
     if (!configStore.streamEnabled) {

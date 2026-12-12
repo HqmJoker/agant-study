@@ -1,4 +1,4 @@
-import { request } from './http'
+import { ApiError, request } from './http'
 import { postSSE, type SSECallbacks } from './sse'
 import type {
   ChatRequest,
@@ -27,13 +27,16 @@ export function getConversationHistory(conversationId: string): Promise<MessageH
 }
 
 /**
- * 若后端已补充 GET /chat/conversations 接口，则优先使用后端列表；
- * 否则静默返回 null，由前端 localStorage 兜底。
+ * 若后端已实现 GET /chat/conversations 接口，返回列表（空库时返回 []）；
+ * 若后端未实现或不可用，返回 null 交由前端 localStorage 兜底。
  */
 export async function fetchConversationsFromServer(): Promise<ConversationMeta[] | null> {
   try {
     return await request<ConversationMeta[]>('/chat/conversations')
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      return null
+    }
     return null
   }
 }

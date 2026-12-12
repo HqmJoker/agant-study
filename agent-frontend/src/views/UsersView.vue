@@ -117,7 +117,7 @@ async function handleDelete(user: UserResponse) {
   <div class="users-page">
     <header class="page-header">
       <div>
-        <h2>用户管理 (Day 06)</h2>
+        <h2>用户管理</h2>
         <p>SQLite 持久化验证 · 支持分页查询、唯一性约束校验与部分更新 PATCH</p>
       </div>
       <button type="button" class="btn btn-primary" @click="openCreateModal">
@@ -155,11 +155,9 @@ async function handleDelete(user: UserResponse) {
               <div class="row-actions">
                 <button type="button" class="btn btn-ghost" @click="openEditModal(u)">
                   <Edit2 :size="14" />
-                  编辑
                 </button>
                 <button type="button" class="btn btn-ghost del" @click="handleDelete(u)">
                   <Trash2 :size="14" />
-                  删除
                 </button>
               </div>
             </td>

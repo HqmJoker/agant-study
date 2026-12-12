@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.exceptions import LLMTimeoutError, LLMConnectionError, LLMProviderError, JSONParseError
 from app.schemas.chat import ChatResponse, Usage
-from app.schemas.conversation import MessageHistory
+from app.schemas.conversation import MessageHistory, Conversation
 from app.schemas.extract import ResumeInfo
 from app.services.conversation_service import ConversationService
 from app.services.prompt_service import PromptService
@@ -177,7 +177,8 @@ class LLMService:
                     ]
                 
                 try:
-                    conversation_id = conversation_service.save_msg(db, conversation_id, new_msg)
+                    saved_conv_id = conversation_service.save_msg(db, conversation_id, new_msg)
+                    yield f"event: meta\ndata: {json.dumps({'conversation_id': saved_conv_id}, ensure_ascii=False)}\n\n"
                 except Exception as e:
                     logger.exception("保存聊天记录失败")
                     yield self.format_error("save_error", "模型回复生成成功，但聊天记录保存失败")
@@ -200,7 +201,8 @@ class LLMService:
                 logger.exception("模型流式生成发生未知异常")
                 yield self.format_error("stream_error", "模型生成过程中发生异常")
         return generate()
-    
+    def list_conversations(self, db: Session) -> list[Conversation]:
+        return conversation_service.list_conversations(db)
     def get_history_msg(self, db: Session, conversation_id: str) -> MessageHistory:
         messages = conversation_service.get_history_msg(db, conversation_id)
         return MessageHistory(conversation_id = conversation_id, messages = messages)
